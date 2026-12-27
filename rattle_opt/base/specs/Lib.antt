@@ -1,0 +1,99 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+-- Specifications for colour-science/colour tetrahedral 3D LUT interpolation.
+-- Re-exports shared primitives from `@rattle_dsp_proofs//dsp_core` without duplication.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+pub from Rattle.dsp_core.specs.Lanes use clane_f64, lane_f64, zero64
+pub from RattleFloats.Value use IsFinite
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use le, lt
+pub from RattleIeee.Float use Float, binary64, canonicalize
+from native.List use get_or
+from reals.Rational.Rat use ℚ, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List
+from std.Path use ◌≡◌
+
+-- IEEE-754 binary64 constant 1.0 (`0x3ff0_0000_0000_0000`).
+abbrev pub one64 : Float
+one64 = of_bits binary64 0x3ff0000000000000
+
+-- Row-major 3D LUT cell index `(ix * n1 + iy) * n2 + iz` for shape `(n0, n1, n2, 3)`.
+abbrev pub lut3d_cell_idx : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+lut3d_cell_idx n1 n2 ix iy iz = (ix * n1 + iy) * n2 + iz
+
+-- Row-major flattened element index `((ix * n1 + iy) * n2 + iz) * 3 + c`.
+abbrev pub lut3d_elem_idx : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+lut3d_elem_idx n1 n2 ix iy iz c = lut3d_cell_idx n1 n2 ix iy iz * 3 + c
+
+-- Exact upstream IEEE-754 binary64 barycentric tetrahedral blend (left-to-right):
+-- `(((1 - t_max) * v0 + (t_max - t_mid) * va) + (t_mid - t_min) * vb) + t_min * v1`.
+abbrev pub tetra_blend64 : Float → Float → Float → Float → Float → Float → Float → Float
+tetra_blend64 t_max t_mid t_min v0 va vb v1 =
+    add binary64
+        (add binary64
+            (add binary64
+                (mul binary64 (sub binary64 one64 t_max) v0)
+                (mul binary64 (sub binary64 t_max t_mid) va))
+            (mul binary64 (sub binary64 t_mid t_min) vb))
+        (mul binary64 t_min v1)
+
+-- Exact 6-branch 8-corner upstream specification (`table_interpolation_tetrahedral`).
+abbrev pub tetra_spec64 :
+    Float → Float → Float →
+    Float → Float → Float → Float → Float → Float → Float → Float →
+    Float
+tetra_spec64 x y z v000 v001 v010 v011 v100 v101 v110 v111 =
+    cond (lt y x && lt z y) (tetra_blend64 x y z v000 v100 v110 v111) (
+    cond (lt z x && le y z) (tetra_blend64 x z y v000 v100 v101 v111) (
+    cond (le x z && lt y x) (tetra_blend64 z x y v000 v001 v101 v111) (
+    cond (le x y && lt z x) (tetra_blend64 y x z v000 v010 v110 v111) (
+    cond (le z y && le x z) (tetra_blend64 y z x v000 v010 v011 v111) (
+    cond (lt y z && le x y) (tetra_blend64 z y x v000 v001 v011 v111)
+        zero64)))))
+
+-- Full 3D LUT channel specification for one sample `(fx,fy,fz)/(cx,cy,cz)` and `(x,y,z)`.
+abbrev pub tetra_lut_sample_spec :
+    ℕ → ℕ → List Float →
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ →
+    Float → Float → Float → ℕ → Float
+tetra_lut_sample_spec n1 n2 table fx fy fz cx cy cz x y z c =
+    tetra_spec64 x y z
+        (lane_f64 table (lut3d_elem_idx n1 n2 fx fy fz c))
+        (lane_f64 table (lut3d_elem_idx n1 n2 fx fy cz c))
+        (lane_f64 table (lut3d_elem_idx n1 n2 fx cy fz c))
+        (lane_f64 table (lut3d_elem_idx n1 n2 fx cy cz c))
+        (lane_f64 table (lut3d_elem_idx n1 n2 cx fy fz c))
+        (lane_f64 table (lut3d_elem_idx n1 n2 cx fy cz c))
+        (lane_f64 table (lut3d_elem_idx n1 n2 cx cy fz c))
+        (lane_f64 table (lut3d_elem_idx n1 n2 cx cy cz c))
+
+-- Exact rational barycentric tetrahedral blend for Regime C algebraic theorems.
+abbrev pub tetra_blend_q : ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ → ℚ
+tetra_blend_q t_max t_mid t_min v0 va vb v1 =
+    (((𝟙 -ℚ t_max) *ℚ v0 +ℚ (t_max -ℚ t_mid) *ℚ va) +ℚ (t_mid -ℚ t_min) *ℚ vb) +ℚ t_min *ℚ v1
+
+-- Valid non-empty 3D LUT dimensions bounded below 2^60 to preclude usize overflow.
+abbrev pub ValidLutDims : ℕ → ℕ → ℕ → ℕ → Type 0
+ValidLutDims n0 n1 n2 tlen =
+    (0 < n0) × (0 < n1) × (0 < n2) × (n0 * n1 * n2 * 3 < 2 ^ 60) × (tlen ≡ n0 * n1 * n2 * 3)
+
+-- Valid floor/ceil cell coordinates at sample `k`: `fx <= cx < n0`, `fy <= cy < n1`, `fz <= cz < n2`.
+abbrev pub ValidCellAt :
+    ℕ → ℕ → ℕ →
+    List ℕ → List ℕ → List ℕ →
+    List ℕ → List ℕ → List ℕ →
+    ℕ → Type 0
+ValidCellAt n0 n1 n2 fx fy fz cx cy cz k =
+    (get_or fx k 0 ≤ get_or cx k 0)
+    × (get_or cx k 0 < n0)
+    × (get_or fy k 0 ≤ get_or cy k 0)
+    × (get_or cy k 0 < n1)
+    × (get_or fz k 0 ≤ get_or cz k 0)
+    × (get_or cz k 0 < n2)
+
+-- Finite fractional query coordinates at sample `k`.
+abbrev pub FiniteSampleAt : List Float → List Float → List Float → ℕ → Type 0
+FiniteSampleAt rx ry rz k =
+    IsFinite (lane_f64 rx k) × IsFinite (lane_f64 ry k) × IsFinite (lane_f64 rz k)

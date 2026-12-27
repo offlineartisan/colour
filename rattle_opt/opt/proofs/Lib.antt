@@ -1,0 +1,448 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod TetraAlgebra
+
+from Rattle.colour_opt.crate.proofs.TetraAlgebra use
+    idx000_add_all, idx000_add_dx, idx000_add_dy, idx000_add_dz,
+    idx111_sub_dx, idx111_sub_dy, idx111_sub_dz,
+    lut3d_cell_lt_opt, tetra_idx_a_lt, tetra_idx_b_lt, tetra_opt_eq_base
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use
+    elem_lane_f64, simd_add64_cc, simd_mul64, simd_mul64_cr, simd_op64
+from native.List use elements, length-set
+
+use Rattle.colour_opt.crate.needs
+from Prim.Native.Nat use ◌+◌
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use splat_lane_eq
+from RattleIeee.Arithmetic use add, mul, sub
+from RattleIeee.Float use binary64
+from std.Path use ap, refl, ◌∙◌
+from RattleGenerated.Prelude use Some
+from Prim.Native.Nat use ℕ, ◌*◌, ◌<◌
+from Rattle.colour_opt.specs use clane_f64, lane_f64, tetra_blend64, tetra_opt_sample_spec
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use get_elem_to_get_or
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use elem_lane_f64_rec
+from RattleIeee.Float use Float, canonicalize
+from native.List use get_elem?, get_or, length, set
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use sym, ◌≡◌
+
+pub ruleset default_tactic =
+    ( with_elements, auto, canon, elements, length-set, elem_lane_f64
+    , lut3d_cell_lt_opt, idx000_add_all, tetra_idx_a_lt, tetra_idx_b_lt )
+
+
+pub tetra_select_4corners-returns-clause-ia_lt {𝓁} : needs.tetra_select_4corners-returns-clause-ia_lt-goal {𝓁}
+tetra_select_4corners-returns-clause-ia_lt known =
+    let bound = tetra_idx_a_lt known.args.n0 known.args.n1 known.args.n2 known.args.fx known.args.fy known.args.fz known.args.cx known.args.cy known.args.cz known.args.x known.args.y known.args.z
+        known.requires.4 known.requires.5 known.requires.6 known.requires.7 known.requires.8 known.requires.9 in
+    grind (bound, auto)
+
+pub tetra_blend_f64x4-returns {𝓁} : needs.tetra_blend_f64x4-returns-goal {𝓁}
+tetra_blend_f64x4-returns known l hl =
+    let one = splat_lane_eq 4 _ _ l known.splat-one.ensures.value hl in
+    let w0 = simd_op64 (sub binary64) _ _ _ l known.sub-w0.ensures.value omega omega in
+    let wa = simd_op64 (sub binary64) _ _ _ l known.sub-wa.ensures.value omega omega in
+    let wb = simd_op64 (sub binary64) _ _ _ l known.sub-wb.ensures.value omega omega in
+    let m0 = simd_mul64_cr _ _ _ l known.mul-s0.ensures.value omega omega in
+    let ma = simd_mul64_cr _ _ _ l known.mul.ensures.value omega omega in
+    let mb = simd_mul64_cr _ _ _ l known.mul-2.ensures.value omega omega in
+    let m1 = simd_mul64 _ _ _ l known.mul-3.ensures.value omega omega in
+    let s1 = simd_add64_cc _ _ _ l known.add-s1.ensures.value omega omega in
+    let s2 = simd_add64_cc _ _ _ l known.add-s2.ensures.value omega omega in
+    let s3 = simd_add64_cc _ _ _ l known.add.ensures.value omega omega in
+    rw (s3, s2, s1, m0, ma, mb, m1, w0, wa, wb, one) refl
+
+pub tetra_lut_batch_opt-tetra_select_4corners-tmax1-requires {𝓁} : needs.tetra_lut_batch_opt-tetra_select_4corners-tmax1-requires-goal {𝓁}
+tetra_lut_batch_opt-tetra_select_4corners-tmax1-requires known =
+    let valid = known.requires.cells (known.tetra_opt_main.i + 1) omega in
+    grind (auto, with_elements, elements, valid)
+
+pub tetra_lut_batch_opt-tetra_select_4corners-tmax2-requires {𝓁} : needs.tetra_lut_batch_opt-tetra_select_4corners-tmax2-requires-goal {𝓁}
+tetra_lut_batch_opt-tetra_select_4corners-tmax2-requires known =
+    let valid = known.requires.cells (known.tetra_opt_main.i + 2) omega in
+    grind (auto, with_elements, elements, valid)
+
+pub tetra_lut_batch_opt-tetra_select_4corners-tmax3-requires {𝓁} : needs.tetra_lut_batch_opt-tetra_select_4corners-tmax3-requires-goal {𝓁}
+tetra_lut_batch_opt-tetra_select_4corners-tmax3-requires known =
+    let valid = known.requires.cells (known.tetra_opt_main.i + 3) omega in
+    grind (auto, with_elements, elements, valid)
+-- Batch preservation
+
+at_set_clane_eq :
+    (xs : List Float) (i k : ℕ) (v : Float)
+    → i < length xs → k ≡ i
+    → clane_f64 (set xs i v) k ≡ canonicalize v
+at_set_clane_eq xs i k v hlen heq = grind only (elements, hlen, heq)
+
+at_set_clane_ne :
+    (xs : List Float) (i k : ℕ) (v : Float)
+    → k < i
+    → clane_f64 (set xs i v) k ≡ clane_f64 xs k
+at_set_clane_ne xs i k v hlt = grind only (elements, hlt)
+
+tbl_ch0 :
+    (tbl : List Float) (b cell : ℕ) (v : Float)
+    → get_elem? tbl b ≡ Some v
+    → b ≡ cell * 3
+    → v ≡ lane_f64 tbl (cell * 3 + 0)
+tbl_ch0 tbl b cell v h heq =
+    elem_lane_f64_rec tbl b v h ∙ ap (λ j. lane_f64 tbl j) (omega only heq)
+
+tbl_ch :
+    (tbl : List Float) (b cell c : ℕ) (v : Float)
+    → get_elem? tbl (b + c) ≡ Some v
+    → b ≡ cell * 3
+    → v ≡ lane_f64 tbl (cell * 3 + c)
+tbl_ch tbl b cell c v h heq =
+    elem_lane_f64_rec tbl (b + c) v h ∙ ap (λ j. lane_f64 tbl j) (ap (λ u. u + c) heq)
+
+pub tetra_lut_batch_opt-tetra_opt_tail-preserved {𝓁} : needs.tetra_lut_batch_opt-tetra_opt_tail-preserved-goal {𝓁}
+tetra_lut_batch_opt-tetra_opt_tail-preserved known =
+    let i = known.tetra_opt_tail.i in
+    let prev = known.tetra_opt_tail.invariant.4 in
+    let tbl = known.args.table.now in
+    let len_r : length known.tetra_opt_tail.out_r ≡ length known.args.fx.now = known.tetra_opt_tail.invariant.1 in
+    let len_g : length known.tetra_opt_tail.out_g ≡ length known.args.fx.now = known.tetra_opt_tail.invariant.2 in
+    let len_b : length known.tetra_opt_tail.out_b ≡ length known.args.fx.now = known.tetra_opt_tail.invariant.3 in
+    (omega, omega only (length-set, len_r), omega only (length-set, len_g), omega only (length-set, len_b),
+     λ k hlt.
+        let c : (k < i) ⊎ (k ≡ i) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              (at_set_clane_ne known.tetra_opt_tail.out_r i k known.tetra_blend_f64_scalar-out_r.result lt_i ∙ p.0,
+               at_set_clane_ne known.tetra_opt_tail.out_g i k known.tetra_blend_f64_scalar-out_g.result lt_i ∙ p.1,
+               at_set_clane_ne known.tetra_opt_tail.out_b i k known.tetra_blend_f64_scalar-out_b.result lt_i ∙ p.2)
+          | inr eq_i ↦
+              let hfx = get_elem_to_get_or known.args.fx.now i _ known.element-fx.is ∙ ap (λ j. get_or known.args.fx.now j 0) (sym eq_i) in
+              let hfy = get_elem_to_get_or known.args.fy.now i _ known.element-fy.is ∙ ap (λ j. get_or known.args.fy.now j 0) (sym eq_i) in
+              let hfz = get_elem_to_get_or known.args.fz.now i _ known.element-fz.is ∙ ap (λ j. get_or known.args.fz.now j 0) (sym eq_i) in
+              let hcx = get_elem_to_get_or known.args.cx.now i _ known.element-cx.is ∙ ap (λ j. get_or known.args.cx.now j 0) (sym eq_i) in
+              let hcy = get_elem_to_get_or known.args.cy.now i _ known.element-cy.is ∙ ap (λ j. get_or known.args.cy.now j 0) (sym eq_i) in
+              let hcz = get_elem_to_get_or known.args.cz.now i _ known.element-cz.is ∙ ap (λ j. get_or known.args.cz.now j 0) (sym eq_i) in
+              let hrx = elem_lane_f64 known.args.rx.now i k _ eq_i known.element-rx.is in
+              let hry = elem_lane_f64 known.args.ry.now i k _ eq_i known.element-ry.is in
+              let hrz = elem_lane_f64 known.args.rz.now i k _ eq_i known.element-rz.is in
+              let cell = known.requires.cells k omega in
+              let fin = known.requires.finite k omega in
+              let hb0 = known.b0.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-t_max.ensures.i000 in
+              let hba = known.ba.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-t_max.ensures.ia in
+              let hbb = known.bb.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-t_max.ensures.ib in
+              let hb1 = known.b1.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-t_max.ensures.i111 in
+              let hr = at_set_clane_eq known.tetra_opt_tail.out_r i k known.tetra_blend_f64_scalar-out_r.result omega eq_i
+                  ∙ known.tetra_blend_f64_scalar-out_r.ensures.value
+                  ∙ (λ j. tetra_blend64
+                      ((known.tetra_select_4corners-t_max.ensures.tmax) j)
+                      ((known.tetra_select_4corners-t_max.ensures.tmid) j)
+                      ((known.tetra_select_4corners-t_max.ensures.tmin) j)
+                      ((tbl_ch0 tbl _ _ _ known.element-table.is hb0) j)
+                      ((tbl_ch0 tbl _ _ _ known.element-table-2.is hba) j)
+                      ((tbl_ch0 tbl _ _ _ known.element-table-3.is hbb) j)
+                      ((tbl_ch0 tbl _ _ _ known.element-table-4.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 0)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 0
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hg = at_set_clane_eq known.tetra_opt_tail.out_g i k known.tetra_blend_f64_scalar-out_g.result omega eq_i
+                  ∙ known.tetra_blend_f64_scalar-out_g.ensures.value
+                  ∙ (λ j. tetra_blend64
+                      ((known.tetra_select_4corners-t_max.ensures.tmax) j)
+                      ((known.tetra_select_4corners-t_max.ensures.tmid) j)
+                      ((known.tetra_select_4corners-t_max.ensures.tmin) j)
+                      ((tbl_ch tbl _ _ 1 _ known.element-table-5.is hb0) j)
+                      ((tbl_ch tbl _ _ 1 _ known.element-table-6.is hba) j)
+                      ((tbl_ch tbl _ _ 1 _ known.element-table-7.is hbb) j)
+                      ((tbl_ch tbl _ _ 1 _ known.element-table-8.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 1)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 1
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hb = at_set_clane_eq known.tetra_opt_tail.out_b i k known.tetra_blend_f64_scalar-out_b.result omega eq_i
+                  ∙ known.tetra_blend_f64_scalar-out_b.ensures.value
+                  ∙ (λ j. tetra_blend64
+                      ((known.tetra_select_4corners-t_max.ensures.tmax) j)
+                      ((known.tetra_select_4corners-t_max.ensures.tmid) j)
+                      ((known.tetra_select_4corners-t_max.ensures.tmin) j)
+                      ((tbl_ch tbl _ _ 2 _ known.element-table-9.is hb0) j)
+                      ((tbl_ch tbl _ _ 2 _ known.element-table-10.is hba) j)
+                      ((tbl_ch tbl _ _ 2 _ known.element-table-11.is hbb) j)
+                      ((tbl_ch tbl _ _ 2 _ known.element-table-12.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 2)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 2
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              (hr, hg, hb)
+        ])
+
+pub tetra_lut_batch_opt-tetra_opt_main-preserved {𝓁} : needs.tetra_lut_batch_opt-tetra_opt_main-preserved-goal {𝓁}
+tetra_lut_batch_opt-tetra_opt_main-preserved known =
+    let i = known.tetra_opt_main.i in
+    let prev = known.tetra_opt_main.invariant.4 in
+    let tbl = known.args.table.now in
+    let len_r : length known.tetra_opt_main.out_r ≡ length known.args.fx.now = known.tetra_opt_main.invariant.1 in
+    let len_g : length known.tetra_opt_main.out_g ≡ length known.args.fx.now = known.tetra_opt_main.invariant.2 in
+    let len_b : length known.tetra_opt_main.out_b ≡ length known.args.fx.now = known.tetra_opt_main.invariant.3 in
+    (omega, known.store_f64x4.ensures.len ∙ len_r, known.store_f64x4-2.ensures.len ∙ len_g, known.store_f64x4-3.ensures.len ∙ len_b,
+     λ k hlt.
+        let c : (k < i) ⊎ ((k ≡ i) ⊎ ((k ≡ i + 1) ⊎ ((k ≡ i + 2) ⊎ (k ≡ i + 3)))) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              (ap canonicalize (known.store_f64x4.ensures.before k lt_i) ∙ p.0,
+               ap canonicalize (known.store_f64x4-2.ensures.before k lt_i) ∙ p.1,
+               ap canonicalize (known.store_f64x4-3.ensures.before k lt_i) ∙ p.2)
+          | inr (inl eq_i) ↦
+              let hfx = get_elem_to_get_or known.args.fx.now i _ known.element-fx.is ∙ ap (λ j. get_or known.args.fx.now j 0) (sym eq_i) in
+              let hfy = get_elem_to_get_or known.args.fy.now i _ known.element-fy.is ∙ ap (λ j. get_or known.args.fy.now j 0) (sym eq_i) in
+              let hfz = get_elem_to_get_or known.args.fz.now i _ known.element-fz.is ∙ ap (λ j. get_or known.args.fz.now j 0) (sym eq_i) in
+              let hcx = get_elem_to_get_or known.args.cx.now i _ known.element-cx.is ∙ ap (λ j. get_or known.args.cx.now j 0) (sym eq_i) in
+              let hcy = get_elem_to_get_or known.args.cy.now i _ known.element-cy.is ∙ ap (λ j. get_or known.args.cy.now j 0) (sym eq_i) in
+              let hcz = get_elem_to_get_or known.args.cz.now i _ known.element-cz.is ∙ ap (λ j. get_or known.args.cz.now j 0) (sym eq_i) in
+              let hrx = elem_lane_f64 known.args.rx.now i k _ eq_i known.element-rx.is in
+              let hry = elem_lane_f64 known.args.ry.now i k _ eq_i known.element-ry.is in
+              let hrz = elem_lane_f64 known.args.rz.now i k _ eq_i known.element-rz.is in
+              let cell = known.requires.cells k omega in
+              let fin = known.requires.finite k omega in
+              let hb0 = known.b0_0.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax0.ensures.i000 in
+              let hba = known.ba_0.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax0.ensures.ia in
+              let hbb = known.bb_0.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax0.ensures.ib in
+              let hb1 = known.b1_0.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax0.ensures.i111 in
+              let hr = ap (λ u. clane_f64 known.borrow-store_f64x4.new u) (omega only eq_i)
+                  ∙ ap canonicalize (known.store_f64x4.ensures.inside 0 omega)
+                  ∙ known.tetra_blend_f64x4-res_r.ensures.value 0 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table.is hb0) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-2.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-5.is hba) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-3.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-9.is hbb) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-4.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-13.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 0)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 0
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hg = ap (λ u. clane_f64 known.borrow-store_f64x4-2.new u) (omega only eq_i)
+                  ∙ ap canonicalize (known.store_f64x4-2.ensures.inside 0 omega)
+                  ∙ known.tetra_blend_f64x4-res_g.ensures.value 0 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-5.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-17.is hb0) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-6.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-21.is hba) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-7.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-25.is hbb) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-8.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-29.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 1)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 1
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hb = ap (λ u. clane_f64 known.borrow-store_f64x4-3.new u) (omega only eq_i)
+                  ∙ ap canonicalize (known.store_f64x4-3.ensures.inside 0 omega)
+                  ∙ known.tetra_blend_f64x4-res_b.ensures.value 0 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax0.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-9.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-33.is hb0) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-10.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-37.is hba) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-11.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-41.is hbb) j)
+                      ((ap (λ u. lane_f64 u 0) known.from_array-12.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-45.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 2)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 2
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              (hr, hg, hb)
+          | inr (inr (inl eq_i)) ↦
+              let hfx = get_elem_to_get_or known.args.fx.now (i + 1) _ known.element-fx-2.is ∙ ap (λ j. get_or known.args.fx.now j 0) (sym eq_i) in
+              let hfy = get_elem_to_get_or known.args.fy.now (i + 1) _ known.element-fy-2.is ∙ ap (λ j. get_or known.args.fy.now j 0) (sym eq_i) in
+              let hfz = get_elem_to_get_or known.args.fz.now (i + 1) _ known.element-fz-2.is ∙ ap (λ j. get_or known.args.fz.now j 0) (sym eq_i) in
+              let hcx = get_elem_to_get_or known.args.cx.now (i + 1) _ known.element-cx-2.is ∙ ap (λ j. get_or known.args.cx.now j 0) (sym eq_i) in
+              let hcy = get_elem_to_get_or known.args.cy.now (i + 1) _ known.element-cy-2.is ∙ ap (λ j. get_or known.args.cy.now j 0) (sym eq_i) in
+              let hcz = get_elem_to_get_or known.args.cz.now (i + 1) _ known.element-cz-2.is ∙ ap (λ j. get_or known.args.cz.now j 0) (sym eq_i) in
+              let hrx = elem_lane_f64 known.args.rx.now (i + 1) k _ eq_i known.element-rx-2.is in
+              let hry = elem_lane_f64 known.args.ry.now (i + 1) k _ eq_i known.element-ry-2.is in
+              let hrz = elem_lane_f64 known.args.rz.now (i + 1) k _ eq_i known.element-rz-2.is in
+              let cell = known.requires.cells k omega in
+              let fin = known.requires.finite k omega in
+              let hb0 = known.b0_1.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax1.ensures.i000 in
+              let hba = known.ba_1.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax1.ensures.ia in
+              let hbb = known.bb_1.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax1.ensures.ib in
+              let hb1 = known.b1_1.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax1.ensures.i111 in
+              let hr = ap (λ u. clane_f64 known.borrow-store_f64x4.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4.ensures.inside 1 omega)
+                  ∙ known.tetra_blend_f64x4-res_r.ensures.value 1 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-2.is hb0) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-2.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-6.is hba) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-3.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-10.is hbb) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-4.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-14.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 0)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 0
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hg = ap (λ u. clane_f64 known.borrow-store_f64x4-2.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4-2.ensures.inside 1 omega)
+                  ∙ known.tetra_blend_f64x4-res_g.ensures.value 1 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-5.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-18.is hb0) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-6.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-22.is hba) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-7.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-26.is hbb) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-8.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-30.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 1)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 1
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hb = ap (λ u. clane_f64 known.borrow-store_f64x4-3.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4-3.ensures.inside 1 omega)
+                  ∙ known.tetra_blend_f64x4-res_b.ensures.value 1 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax1.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-9.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-34.is hb0) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-10.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-38.is hba) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-11.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-42.is hbb) j)
+                      ((ap (λ u. lane_f64 u 1) known.from_array-12.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-46.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 2)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 2
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              (hr, hg, hb)
+          | inr (inr (inr (inl eq_i))) ↦
+              let hfx = get_elem_to_get_or known.args.fx.now (i + 2) _ known.element-fx-3.is ∙ ap (λ j. get_or known.args.fx.now j 0) (sym eq_i) in
+              let hfy = get_elem_to_get_or known.args.fy.now (i + 2) _ known.element-fy-3.is ∙ ap (λ j. get_or known.args.fy.now j 0) (sym eq_i) in
+              let hfz = get_elem_to_get_or known.args.fz.now (i + 2) _ known.element-fz-3.is ∙ ap (λ j. get_or known.args.fz.now j 0) (sym eq_i) in
+              let hcx = get_elem_to_get_or known.args.cx.now (i + 2) _ known.element-cx-3.is ∙ ap (λ j. get_or known.args.cx.now j 0) (sym eq_i) in
+              let hcy = get_elem_to_get_or known.args.cy.now (i + 2) _ known.element-cy-3.is ∙ ap (λ j. get_or known.args.cy.now j 0) (sym eq_i) in
+              let hcz = get_elem_to_get_or known.args.cz.now (i + 2) _ known.element-cz-3.is ∙ ap (λ j. get_or known.args.cz.now j 0) (sym eq_i) in
+              let hrx = elem_lane_f64 known.args.rx.now (i + 2) k _ eq_i known.element-rx-3.is in
+              let hry = elem_lane_f64 known.args.ry.now (i + 2) k _ eq_i known.element-ry-3.is in
+              let hrz = elem_lane_f64 known.args.rz.now (i + 2) k _ eq_i known.element-rz-3.is in
+              let cell = known.requires.cells k omega in
+              let fin = known.requires.finite k omega in
+              let hb0 = known.b0_2.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax2.ensures.i000 in
+              let hba = known.ba_2.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax2.ensures.ia in
+              let hbb = known.bb_2.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax2.ensures.ib in
+              let hb1 = known.b1_2.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax2.ensures.i111 in
+              let hr = ap (λ u. clane_f64 known.borrow-store_f64x4.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4.ensures.inside 2 omega)
+                  ∙ known.tetra_blend_f64x4-res_r.ensures.value 2 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-3.is hb0) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-2.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-7.is hba) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-3.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-11.is hbb) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-4.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-15.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 0)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 0
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hg = ap (λ u. clane_f64 known.borrow-store_f64x4-2.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4-2.ensures.inside 2 omega)
+                  ∙ known.tetra_blend_f64x4-res_g.ensures.value 2 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-5.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-19.is hb0) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-6.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-23.is hba) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-7.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-27.is hbb) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-8.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-31.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 1)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 1
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hb = ap (λ u. clane_f64 known.borrow-store_f64x4-3.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4-3.ensures.inside 2 omega)
+                  ∙ known.tetra_blend_f64x4-res_b.ensures.value 2 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax2.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-9.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-35.is hb0) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-10.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-39.is hba) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-11.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-43.is hbb) j)
+                      ((ap (λ u. lane_f64 u 2) known.from_array-12.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-47.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 2)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 2
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              (hr, hg, hb)
+          | inr (inr (inr (inr eq_i))) ↦
+              let hfx = get_elem_to_get_or known.args.fx.now (i + 3) _ known.element-fx-4.is ∙ ap (λ j. get_or known.args.fx.now j 0) (sym eq_i) in
+              let hfy = get_elem_to_get_or known.args.fy.now (i + 3) _ known.element-fy-4.is ∙ ap (λ j. get_or known.args.fy.now j 0) (sym eq_i) in
+              let hfz = get_elem_to_get_or known.args.fz.now (i + 3) _ known.element-fz-4.is ∙ ap (λ j. get_or known.args.fz.now j 0) (sym eq_i) in
+              let hcx = get_elem_to_get_or known.args.cx.now (i + 3) _ known.element-cx-4.is ∙ ap (λ j. get_or known.args.cx.now j 0) (sym eq_i) in
+              let hcy = get_elem_to_get_or known.args.cy.now (i + 3) _ known.element-cy-4.is ∙ ap (λ j. get_or known.args.cy.now j 0) (sym eq_i) in
+              let hcz = get_elem_to_get_or known.args.cz.now (i + 3) _ known.element-cz-4.is ∙ ap (λ j. get_or known.args.cz.now j 0) (sym eq_i) in
+              let hrx = elem_lane_f64 known.args.rx.now (i + 3) k _ eq_i known.element-rx-4.is in
+              let hry = elem_lane_f64 known.args.ry.now (i + 3) k _ eq_i known.element-ry-4.is in
+              let hrz = elem_lane_f64 known.args.rz.now (i + 3) k _ eq_i known.element-rz-4.is in
+              let cell = known.requires.cells k omega in
+              let fin = known.requires.finite k omega in
+              let hb0 = known.b0_3.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax3.ensures.i000 in
+              let hba = known.ba_3.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax3.ensures.ia in
+              let hbb = known.bb_3.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax3.ensures.ib in
+              let hb1 = known.b1_3.is ∙ ap (λ u. u * 3) known.tetra_select_4corners-tmax3.ensures.i111 in
+              let hr = ap (λ u. clane_f64 known.borrow-store_f64x4.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4.ensures.inside 3 omega)
+                  ∙ known.tetra_blend_f64x4-res_r.ensures.value 3 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-4.is hb0) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-2.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-8.is hba) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-3.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-12.is hbb) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-4.ensures.value ∙ tbl_ch0 tbl _ _ _ known.element-table-16.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 0)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 0
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hg = ap (λ u. clane_f64 known.borrow-store_f64x4-2.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4-2.ensures.inside 3 omega)
+                  ∙ known.tetra_blend_f64x4-res_g.ensures.value 3 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-5.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-20.is hb0) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-6.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-24.is hba) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-7.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-28.is hbb) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-8.ensures.value ∙ tbl_ch tbl _ _ 1 _ known.element-table-32.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 1)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 1
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              let hb = ap (λ u. clane_f64 known.borrow-store_f64x4-3.new u) eq_i
+                  ∙ ap canonicalize (known.store_f64x4-3.ensures.inside 3 omega)
+                  ∙ known.tetra_blend_f64x4-res_b.ensures.value 3 omega
+                  ∙ (λ j. tetra_blend64
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmax.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmax) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmid.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmid) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-vtmin.ensures.value ∙ known.tetra_select_4corners-tmax3.ensures.tmin) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-9.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-36.is hb0) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-10.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-40.is hba) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-11.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-44.is hbb) j)
+                      ((ap (λ u. lane_f64 u 3) known.from_array-12.ensures.value ∙ tbl_ch tbl _ _ 2 _ known.element-table-48.is hb1) j))
+                  ∙ (λ j. tetra_opt_sample_spec known.args.n1 known.args.n2 tbl
+                      (hfx j) (hfy j) (hfz j) (hcx j) (hcy j) (hcz j) (hrx j) (hry j) (hrz j) 2)
+                  ∙ tetra_opt_eq_base known.args.n1 known.args.n2 tbl _ _ _ _ _ _ _ _ _ 2
+                      cell.0 cell.2 cell.4 fin.0 fin.1 fin.2 in
+              (hr, hg, hb)
+        ])
+

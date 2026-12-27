@@ -1,0 +1,387 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+-- 0-axiom proofs for tetrahedral 3D LUT interpolation:
+--   1. Regime A (ℕ): 3D LUT row-major flat-offset identities & strict bounds.
+--   2. Regime B (IEEE-754 binary64): exact 0-ULP equivalence of the 4-corner branchless
+--      flat-offset selector and the 8-corner 6-branch upstream specification on all finite triples.
+--   3. Regime C (ℚ): partition of unity, constant reproduction, convexity (zero overshoot),
+--      and exact affine reproduction across all 6 tetrahedra.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.colour_opt.specs use
+    Float, IsFinite, lane_f64, lut3d_cell_idx, lut3d_elem_idx, tetra_blend64, tetra_blend_q,
+    tetra_idx_a, tetra_idx_b, tetra_lut_sample_spec, tetra_opt_sample_spec, tetra_spec64
+from Rattle.dsp_core.specs.Lemmas.GridIndex use idx2d_lt
+from Rattle.dsp_core.specs.Lemmas.ZRing use nat_inj
+from RattleFloats.Proofs.Compare use le_iff, lt_iff
+from RattleFloats.Solve.Rat use alike, atom, follows, lin, ring, ◌&◌, ◌✕◌
+from RattleFloats.Support.Numbers use T
+from RattleFloats.Value use val
+from RattleIeee.Compare use le, lt
+from reals.Rational.Rat use nat, ℚ, 𝟘, 𝟙, ◌*◌ as ◌*ℚ◌, ◌+◌ as ◌+ℚ◌, ◌-◌ as ◌-ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌
+from reals.Rational.RatLaws use nat-add, nat-mul, total, ≤_trans
+from std.Bool use Bool, cond, false, false≢true, not, true, ◌&&◌
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ============================================================================
+-- 1. Regime A (ℕ): 3D LUT flat-offset identities and bounds
+-- ============================================================================
+
+pub lut3d_cell_lt_opt :
+    (n0 n1 n2 ix iy iz : ℕ)
+    → ix < n0 → iy < n1 → iz < n2
+    → lut3d_cell_idx n1 n2 ix iy iz < n0 * n1 * n2
+lut3d_cell_lt_opt n0 n1 n2 ix iy iz hx hy hz =
+    let hxy : ix * n1 + iy < n0 * n1 = idx2d_lt iy ix n1 n0 hy hx in
+    idx2d_lt iz (ix * n1 + iy) n2 (n0 * n1) hz hxy
+
+-- Helper: embed `lut3d_cell_idx n1 n2 ix iy iz` into ℚ.
+cell_to_q :
+    (n1 n2 ix iy iz : ℕ)
+    → nat (lut3d_cell_idx n1 n2 ix iy iz)
+      ≡ (nat ix *ℚ nat n1 +ℚ nat iy) *ℚ nat n2 +ℚ nat iz
+cell_to_q n1 n2 ix iy iz =
+    nat-add ((ix * n1 + iy) * n2) iz
+    ∙ ap (λ u. u +ℚ nat iz)
+        (nat-mul (ix * n1 + iy) n2
+         ∙ ap (λ u. u *ℚ nat n2)
+             (nat-add (ix * n1) iy
+              ∙ ap (λ u. u +ℚ nat iy) (nat-mul ix n1)))
+
+pub idx000_add_dx :
+    (n1 n2 fx fy fz cx : ℕ) → fx ≤ cx
+    → lut3d_cell_idx n1 n2 fx fy fz + (cx - fx) * (n1 * n2) ≡ lut3d_cell_idx n1 n2 cx fy fz
+idx000_add_dx n1 n2 fx fy fz cx hle =
+    let d = cx - fx in
+    let hcx : fx + d ≡ cx = omega only hle in
+    let hcx_q : nat fx +ℚ nat d ≡ nat cx = sym (nat-add fx d) ∙ ap nat hcx in
+    let hlhs =
+        nat-add (lut3d_cell_idx n1 n2 fx fy fz) (d * (n1 * n2))
+        ∙ (λ i.
+            cell_to_q n1 n2 fx fy fz i
+            +ℚ (nat-mul d (n1 * n2) ∙ ap (λ u. nat d *ℚ u) (nat-mul n1 n2)) i) in
+    let hmid :
+        ((nat fx *ℚ nat n1 +ℚ nat fy) *ℚ nat n2 +ℚ nat fz) +ℚ nat d *ℚ (nat n1 *ℚ nat n2)
+        ≡ ((nat fx +ℚ nat d) *ℚ nat n1 +ℚ nat fy) *ℚ nat n2 +ℚ nat fz =
+        ring (reify atom) unfold alike in tt in
+    let hsub = ap (λ u. (u *ℚ nat n1 +ℚ nat fy) *ℚ nat n2 +ℚ nat fz) hcx_q in
+    let hrhs = cell_to_q n1 n2 cx fy fz in
+    nat_inj _ _ (hlhs ∙ hmid ∙ hsub ∙ sym hrhs)
+
+pub idx000_add_dy :
+    (n1 n2 fx fy fz cy : ℕ) → fy ≤ cy
+    → lut3d_cell_idx n1 n2 fx fy fz + (cy - fy) * n2 ≡ lut3d_cell_idx n1 n2 fx cy fz
+idx000_add_dy n1 n2 fx fy fz cy hle =
+    let d = cy - fy in
+    let hcy : fy + d ≡ cy = omega only hle in
+    let hcy_q : nat fy +ℚ nat d ≡ nat cy = sym (nat-add fy d) ∙ ap nat hcy in
+    let hlhs =
+        nat-add (lut3d_cell_idx n1 n2 fx fy fz) (d * n2)
+        ∙ (λ i. cell_to_q n1 n2 fx fy fz i +ℚ nat-mul d n2 i) in
+    let hmid :
+        ((nat fx *ℚ nat n1 +ℚ nat fy) *ℚ nat n2 +ℚ nat fz) +ℚ nat d *ℚ nat n2
+        ≡ (nat fx *ℚ nat n1 +ℚ (nat fy +ℚ nat d)) *ℚ nat n2 +ℚ nat fz =
+        ring (reify atom) unfold alike in tt in
+    let hsub = ap (λ u. (nat fx *ℚ nat n1 +ℚ u) *ℚ nat n2 +ℚ nat fz) hcy_q in
+    let hrhs = cell_to_q n1 n2 fx cy fz in
+    nat_inj _ _ (hlhs ∙ hmid ∙ hsub ∙ sym hrhs)
+
+pub idx000_add_dz :
+    (n1 n2 fx fy fz cz : ℕ) → fz ≤ cz
+    → lut3d_cell_idx n1 n2 fx fy fz + (cz - fz) ≡ lut3d_cell_idx n1 n2 fx fy cz
+idx000_add_dz n1 n2 fx fy fz cz hle = omega only hle
+
+pub idx000_add_all :
+    (n1 n2 fx fy fz cx cy cz : ℕ) → fx ≤ cx → fy ≤ cy → fz ≤ cz
+    → lut3d_cell_idx n1 n2 fx fy fz + (cx - fx) * (n1 * n2) + (cy - fy) * n2 + (cz - fz)
+      ≡ lut3d_cell_idx n1 n2 cx cy cz
+idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz =
+    let h1 = idx000_add_dx n1 n2 fx fy fz cx hfx in
+    let h2 = idx000_add_dy n1 n2 cx fy fz cy hfy in
+    let h3 = idx000_add_dz n1 n2 cx cy fz cz hfz in
+    ap (λ u. u + (cy - fy) * n2 + (cz - fz)) h1
+    ∙ ap (λ u. u + (cz - fz)) h2
+    ∙ h3
+
+pub idx111_sub_dx :
+    (n1 n2 fx fy fz cx cy cz : ℕ) → fx ≤ cx → fy ≤ cy → fz ≤ cz
+    → lut3d_cell_idx n1 n2 cx cy cz - (cx - fx) * (n1 * n2) ≡ lut3d_cell_idx n1 n2 fx cy cz
+idx111_sub_dx n1 n2 fx fy fz cx cy cz hfx _ _ =
+    let h : lut3d_cell_idx n1 n2 fx cy cz + (cx - fx) * (n1 * n2) ≡ lut3d_cell_idx n1 n2 cx cy cz =
+        idx000_add_dx n1 n2 fx cy cz cx hfx in
+    omega only h
+
+pub idx111_sub_dy :
+    (n1 n2 fx fy fz cx cy cz : ℕ) → fx ≤ cx → fy ≤ cy → fz ≤ cz
+    → lut3d_cell_idx n1 n2 cx cy cz - (cy - fy) * n2 ≡ lut3d_cell_idx n1 n2 cx fy cz
+idx111_sub_dy n1 n2 fx fy fz cx cy cz _ hfy _ =
+    let h : lut3d_cell_idx n1 n2 cx fy cz + (cy - fy) * n2 ≡ lut3d_cell_idx n1 n2 cx cy cz =
+        idx000_add_dy n1 n2 cx fy cz cy hfy in
+    omega only h
+
+pub idx111_sub_dz :
+    (n1 n2 fx fy fz cx cy cz : ℕ) → fx ≤ cx → fy ≤ cy → fz ≤ cz
+    → lut3d_cell_idx n1 n2 cx cy cz - (cz - fz) ≡ lut3d_cell_idx n1 n2 cx cy fz
+idx111_sub_dz n1 n2 fx fy fz cx cy cz _ _ hfz =
+    let h : lut3d_cell_idx n1 n2 cx cy fz + (cz - fz) ≡ lut3d_cell_idx n1 n2 cx cy cz =
+        idx000_add_dz n1 n2 cx cy fz cz hfz in
+    omega only h
+
+-- Bounds on tetra_idx_a and tetra_idx_b for any (x, y, z).
+pub tetra_idx_a_lt :
+    (n0 n1 n2 fx fy fz cx cy cz : ℕ) (x y z : Float)
+    → fx ≤ cx → cx < n0 → fy ≤ cy → cy < n1 → fz ≤ cz → cz < n2
+    → tetra_idx_a n1 n2 fx fy fz cx cy cz x y z < n0 * n1 * n2
+tetra_idx_a_lt n0 n1 n2 fx fy fz cx cy cz x y z hfx hcx hfy hcy hfz hcz =
+    go (lt y x && lt z x) (not (lt y x) && not (lt y z))
+  where
+    go : (b1 b2 : Bool)
+        → lut3d_cell_idx n1 n2 fx fy fz + cond b1 ((cx - fx) * (n1 * n2)) (cond b2 ((cy - fy) * n2) (cz - fz))
+          < n0 * n1 * n2
+    go true _ =
+        subst (λ u. u < n0 * n1 * n2) (sym (idx000_add_dx n1 n2 fx fy fz cx hfx))
+            (lut3d_cell_lt_opt n0 n1 n2 cx fy fz hcx (omega only (hfy, hcy)) (omega only (hfz, hcz)))
+    go false true =
+        subst (λ u. u < n0 * n1 * n2) (sym (idx000_add_dy n1 n2 fx fy fz cy hfy))
+            (lut3d_cell_lt_opt n0 n1 n2 fx cy fz (omega only (hfx, hcx)) hcy (omega only (hfz, hcz)))
+    go false false =
+        subst (λ u. u < n0 * n1 * n2) (sym (idx000_add_dz n1 n2 fx fy fz cz hfz))
+            (lut3d_cell_lt_opt n0 n1 n2 fx fy cz (omega only (hfx, hcx)) (omega only (hfy, hcy)) hcz)
+
+pub tetra_idx_b_lt :
+    (n0 n1 n2 fx fy fz cx cy cz : ℕ) (x y z : Float)
+    → fx ≤ cx → cx < n0 → fy ≤ cy → cy < n1 → fz ≤ cz → cz < n2
+    → tetra_idx_b n1 n2 fx fy fz cx cy cz x y z < n0 * n1 * n2
+tetra_idx_b_lt n0 n1 n2 fx fy fz cx cy cz x y z hfx hcx hfy hcy hfz hcz =
+    subst
+        (λ u. u - cond (not (lt y x) && not (lt z x)) ((cx - fx) * (n1 * n2))
+                  (cond (lt y x && not (lt z y)) ((cy - fy) * n2) (cz - fz)) < n0 * n1 * n2)
+        (sym (idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz))
+        (go (not (lt y x) && not (lt z x)) (lt y x && not (lt z y)))
+  where
+    go : (b1 b2 : Bool)
+        → lut3d_cell_idx n1 n2 cx cy cz - cond b1 ((cx - fx) * (n1 * n2)) (cond b2 ((cy - fy) * n2) (cz - fz))
+          < n0 * n1 * n2
+    go true _ =
+        subst (λ u. u < n0 * n1 * n2) (sym (idx111_sub_dx n1 n2 fx fy fz cx cy cz hfx hfy hfz))
+            (lut3d_cell_lt_opt n0 n1 n2 fx cy cz (omega only (hfx, hcx)) hcy hcz)
+    go false true =
+        subst (λ u. u < n0 * n1 * n2) (sym (idx111_sub_dy n1 n2 fx fy fz cx cy cz hfx hfy hfz))
+            (lut3d_cell_lt_opt n0 n1 n2 cx fy cz hcx (omega only (hfy, hcy)) hcz)
+    go false false =
+        subst (λ u. u < n0 * n1 * n2) (sym (idx111_sub_dz n1 n2 fx fy fz cx cy cz hfx hfy hfz))
+            (lut3d_cell_lt_opt n0 n1 n2 cx cy fz hcx hcy (omega only (hfz, hcz)))
+
+-- ============================================================================
+-- 2. Regime B (IEEE-754 binary64): 4-corner selector ≡ 6-branch upstream spec
+-- ============================================================================
+
+to_T : (b : Bool) → b ≡ true → T b
+to_T true _ = tt
+to_T false h = absurd (false≢true h)
+
+from_T : (b : Bool) → T b → b ≡ true
+from_T true _ = refl
+from_T false h = absurd h
+
+pub le_eq_not_lt : (a b : Float) → IsFinite a → IsFinite b → le a b ≡ not (lt b a)
+le_eq_not_lt a b fa fb = go (le a b) (lt b a) refl refl
+  where
+    go : (b1 b2 : Bool) → le a b ≡ b1 → lt b a ≡ b2 → b1 ≡ not b2
+    go true false _ _ = refl
+    go false true _ _ = refl
+    go true true hle hlt =
+        let qle : val a ≤ℚ val b = (le_iff a b fa fb).0 (to_T (le a b) hle) in
+        let qlt : val b <ℚ val a = (lt_iff b a fb fa).0 (to_T (lt b a) hlt) in
+        absurd (qlt qle)
+    go false false hle hlt =
+        let nlt : ¬ (val b <ℚ val a) = λ q. false≢true (sym hlt ∙ from_T (lt b a) ((lt_iff b a fb fa).1 q)) in
+        let nle : ¬ (val a ≤ℚ val b) = λ q. false≢true (sym hle ∙ from_T (le a b) ((le_iff a b fa fb).1 q)) in
+        absurd (nlt nle)
+
+q_lt_of_true : (a b : Float) → IsFinite a → IsFinite b → lt a b ≡ true → val a <ℚ val b
+q_lt_of_true a b fa fb h = (lt_iff a b fa fb).0 (to_T (lt a b) h)
+
+q_le_of_false : (a b : Float) → IsFinite a → IsFinite b → lt b a ≡ false → val a ≤ℚ val b
+q_le_of_false a b fa fb h =
+    (le_iff a b fa fb).0 (to_T (le a b) (le_eq_not_lt a b fa fb ∙ ap not h))
+
+-- Main Theorem: Exact 0-ULP equivalence on all finite (x, y, z) triples (all 6 regions + all 7 tie planes).
+pub tetra_opt_eq_base :
+    (n1 n2 : ℕ) (table : List Float)
+    (fx fy fz cx cy cz : ℕ) (x y z : Float) (c : ℕ)
+    → fx ≤ cx → fy ≤ cy → fz ≤ cz
+    → IsFinite x → IsFinite y → IsFinite z
+    → tetra_opt_sample_spec n1 n2 table fx fy fz cx cy cz x y z c
+      ≡ tetra_lut_sample_spec n1 n2 table fx fy fz cx cy cz x y z c
+tetra_opt_eq_base n1 n2 table fx fy fz cx cy cz x y z c hfx hfy hfz finx finy finz =
+    go (lt y x) (lt z x) (lt z y) (lt y z) refl refl refl refl
+  where
+    go : (xy xz yz zy : Bool)
+        → lt y x ≡ xy → lt z x ≡ xz → lt z y ≡ yz → lt y z ≡ zy
+        → tetra_opt_sample_spec n1 n2 table fx fy fz cx cy cz x y z c
+          ≡ tetra_lut_sample_spec n1 n2 table fx fy fz cx cy cz x y z c
+    -- Case 0: x > y > z (xy=T, xz=T, yz=T, zy=F)
+    go true true true false hxy hxz hyz hzy =
+        let hall = idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        let hdx = idx000_add_dx n1 n2 fx fy fz cx hfx in
+        let hsz = ap (λ u. u - (cz - fz)) hall ∙ idx111_sub_dz n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        rw (le_eq_not_lt y z finy finz, le_eq_not_lt x z finx finz,
+            le_eq_not_lt x y finx finy, le_eq_not_lt z y finz finy, hxy, hxz, hyz, hzy, hsz, hdx) refl
+    -- Impossible: y > z and z > y
+    go _ _ true true _ _ hyz hzy =
+        absurd (q_lt_of_true z y finz finy hyz (total (val z) (val y) (q_lt_of_true y z finy finz hzy)))
+    -- Case 1a: x > z == y (xy=T, xz=T, yz=F, zy=F)
+    go true true false false hxy hxz hyz hzy =
+        let hall = idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        let hdx = idx000_add_dx n1 n2 fx fy fz cx hfx in
+        let hsy = ap (λ u. u - (cy - fy) * n2) hall ∙ idx111_sub_dy n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        rw (le_eq_not_lt y z finy finz, le_eq_not_lt x z finx finz,
+            le_eq_not_lt x y finx finy, le_eq_not_lt z y finz finy, hxy, hxz, hyz, hzy, hsy, hdx) refl
+    -- Case 1b: x > z > y (xy=T, xz=T, yz=F, zy=T)
+    go true true false true hxy hxz hyz hzy =
+        let hall = idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        let hdx = idx000_add_dx n1 n2 fx fy fz cx hfx in
+        let hsy = ap (λ u. u - (cy - fy) * n2) hall ∙ idx111_sub_dy n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        rw (le_eq_not_lt y z finy finz, le_eq_not_lt x z finx finz,
+            le_eq_not_lt x y finx finy, le_eq_not_lt z y finz finy, hxy, hxz, hyz, hzy, hsy, hdx) refl
+    -- Impossible: x > y, z >= x, y > z => z >= x > y > z
+    go true false true false hxy hxz hyz _ =
+        let h1 = q_lt_of_true y x finy finx hxy in
+        let h2 = q_le_of_false x z finx finz hxz in
+        let h3 = q_lt_of_true z y finz finy hyz in
+        absurd (h1 (≤_trans (val x) (val z) (val y) h2 (total (val y) (val z) h3)))
+    -- Impossible: x > y, z >= x, y >= z => z >= x > y >= z
+    go true false false false hxy hxz _ hzy =
+        let h1 = q_lt_of_true y x finy finx hxy in
+        let h2 = q_le_of_false x z finx finz hxz in
+        let h3 = q_le_of_false z y finz finy hzy in
+        absurd (h1 (≤_trans (val x) (val z) (val y) h2 h3))
+    -- Case 2: z >= x > y (xy=T, xz=F, yz=F, zy=T)
+    go true false false true hxy hxz hyz hzy =
+        let hall = idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        let hdz = idx000_add_dz n1 n2 fx fy fz cz hfz in
+        let hsy = ap (λ u. u - (cy - fy) * n2) hall ∙ idx111_sub_dy n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        rw (le_eq_not_lt y z finy finz, le_eq_not_lt x z finx finz,
+            le_eq_not_lt x y finx finy, le_eq_not_lt z y finz finy, hxy, hxz, hyz, hzy, hsy, hdz) refl
+    -- Case 3: y >= x > z (xy=F, xz=T, yz=T, zy=F)
+    go false true true false hxy hxz hyz hzy =
+        let hall = idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        let hdy = idx000_add_dy n1 n2 fx fy fz cy hfy in
+        let hsz = ap (λ u. u - (cz - fz)) hall ∙ idx111_sub_dz n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        rw (le_eq_not_lt y z finy finz, le_eq_not_lt x z finx finz,
+            le_eq_not_lt x y finx finy, le_eq_not_lt z y finz finy, hxy, hxz, hyz, hzy, hsz, hdy) refl
+    -- Impossible: y >= x, x > z, z >= y => y >= x > z >= y
+    go false true false false hxy hxz hyz _ =
+        let h1 = q_le_of_false x y finx finy hxy in
+        let h2 = q_lt_of_true z x finz finx hxz in
+        let h3 = q_le_of_false y z finy finz hyz in
+        absurd (h2 (≤_trans (val x) (val y) (val z) h1 h3))
+    -- Impossible: y >= x, x > z, z > y => y >= x > z > y
+    go false true false true hxy hxz _ hzy =
+        let h1 = q_le_of_false x y finx finy hxy in
+        let h2 = q_lt_of_true z x finz finx hxz in
+        let h3 = q_lt_of_true y z finy finz hzy in
+        absurd (h2 (≤_trans (val x) (val y) (val z) h1 (total (val z) (val y) h3)))
+    -- Case 4a: y > z >= x (xy=F, xz=F, yz=T, zy=F)
+    go false false true false hxy hxz hyz hzy =
+        let hall = idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        let hdy = idx000_add_dy n1 n2 fx fy fz cy hfy in
+        let hsx = ap (λ u. u - (cx - fx) * (n1 * n2)) hall ∙ idx111_sub_dx n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        rw (le_eq_not_lt y z finy finz, le_eq_not_lt x z finx finz,
+            le_eq_not_lt x y finx finy, le_eq_not_lt z y finz finy, hxy, hxz, hyz, hzy, hsx, hdy) refl
+    -- Case 4b: y == z >= x (xy=F, xz=F, yz=F, zy=F)
+    go false false false false hxy hxz hyz hzy =
+        let hall = idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        let hdy = idx000_add_dy n1 n2 fx fy fz cy hfy in
+        let hsx = ap (λ u. u - (cx - fx) * (n1 * n2)) hall ∙ idx111_sub_dx n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        rw (le_eq_not_lt y z finy finz, le_eq_not_lt x z finx finz,
+            le_eq_not_lt x y finx finy, le_eq_not_lt z y finz finy, hxy, hxz, hyz, hzy, hsx, hdy) refl
+    -- Case 5: z > y >= x (xy=F, xz=F, yz=F, zy=T)
+    go false false false true hxy hxz hyz hzy =
+        let hall = idx000_add_all n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        let hdz = idx000_add_dz n1 n2 fx fy fz cz hfz in
+        let hsx = ap (λ u. u - (cx - fx) * (n1 * n2)) hall ∙ idx111_sub_dx n1 n2 fx fy fz cx cy cz hfx hfy hfz in
+        rw (le_eq_not_lt y z finy finz, le_eq_not_lt x z finx finz,
+            le_eq_not_lt x y finx finy, le_eq_not_lt z y finz finy, hxy, hxz, hyz, hzy, hsx, hdz) refl
+
+-- ============================================================================
+-- 3. Regime C (ℚ): Partition of unity, constant reproduction, convexity, affine exactness
+-- ============================================================================
+
+pub tetra_weights_sum_one_q :
+    (t_max t_mid t_min : ℚ)
+    → (𝟙 -ℚ t_max) +ℚ (t_max -ℚ t_mid) +ℚ (t_mid -ℚ t_min) +ℚ t_min ≡ 𝟙
+tetra_weights_sum_one_q t_max t_mid t_min = ring (reify atom) unfold alike in tt
+
+pub tetra_const_preserve_q :
+    (t_max t_mid t_min v : ℚ)
+    → tetra_blend_q t_max t_mid t_min v v v v ≡ v
+tetra_const_preserve_q t_max t_mid t_min v = ring (reify atom) unfold alike in tt
+
+pub tetra_convex_lower_q :
+    (lo t_max t_mid t_min v0 va vb v1 : ℚ)
+    → 𝟘 ≤ℚ t_min → t_min ≤ℚ t_mid → t_mid ≤ℚ t_max → t_max ≤ℚ 𝟙
+    → lo ≤ℚ v0 → lo ≤ℚ va → lo ≤ℚ vb → lo ≤ℚ v1
+    → lo ≤ℚ tetra_blend_q t_max t_mid t_min v0 va vb v1
+tetra_convex_lower_q lo t_max t_mid t_min v0 va vb v1 h0 h1 h2 h3 hv0 hva hvb hv1 =
+    let w0 : 𝟘 ≤ℚ 𝟙 -ℚ t_max = lin h3 (reify atom) unfold follows in tt in
+    let wa : 𝟘 ≤ℚ t_max -ℚ t_mid = lin h2 (reify atom) unfold follows in tt in
+    let wb : 𝟘 ≤ℚ t_mid -ℚ t_min = lin h1 (reify atom) unfold follows in tt in
+    let d0 : 𝟘 ≤ℚ v0 -ℚ lo = lin hv0 (reify atom) unfold follows in tt in
+    let da : 𝟘 ≤ℚ va -ℚ lo = lin hva (reify atom) unfold follows in tt in
+    let db : 𝟘 ≤ℚ vb -ℚ lo = lin hvb (reify atom) unfold follows in tt in
+    let d1 : 𝟘 ≤ℚ v1 -ℚ lo = lin hv1 (reify atom) unfold follows in tt in
+    lin (w0 ✕ d0 & wa ✕ da & wb ✕ db & h0 ✕ d1) (reify atom) unfold follows in tt
+
+pub tetra_convex_upper_q :
+    (hi t_max t_mid t_min v0 va vb v1 : ℚ)
+    → 𝟘 ≤ℚ t_min → t_min ≤ℚ t_mid → t_mid ≤ℚ t_max → t_max ≤ℚ 𝟙
+    → v0 ≤ℚ hi → va ≤ℚ hi → vb ≤ℚ hi → v1 ≤ℚ hi
+    → tetra_blend_q t_max t_mid t_min v0 va vb v1 ≤ℚ hi
+tetra_convex_upper_q hi t_max t_mid t_min v0 va vb v1 h0 h1 h2 h3 hv0 hva hvb hv1 =
+    let w0 : 𝟘 ≤ℚ 𝟙 -ℚ t_max = lin h3 (reify atom) unfold follows in tt in
+    let wa : 𝟘 ≤ℚ t_max -ℚ t_mid = lin h2 (reify atom) unfold follows in tt in
+    let wb : 𝟘 ≤ℚ t_mid -ℚ t_min = lin h1 (reify atom) unfold follows in tt in
+    let d0 : 𝟘 ≤ℚ hi -ℚ v0 = lin hv0 (reify atom) unfold follows in tt in
+    let da : 𝟘 ≤ℚ hi -ℚ va = lin hva (reify atom) unfold follows in tt in
+    let db : 𝟘 ≤ℚ hi -ℚ vb = lin hvb (reify atom) unfold follows in tt in
+    let d1 : 𝟘 ≤ℚ hi -ℚ v1 = lin hv1 (reify atom) unfold follows in tt in
+    lin (w0 ✕ d0 & wa ✕ da & wb ✕ db & h0 ✕ d1) (reify atom) unfold follows in tt
+
+-- Exact affine reproduction across all 6 tetrahedra.
+pub tetra_affine_c0_q :
+    (a0 a1 a2 a3 x y z : ℚ)
+    → tetra_blend_q x y z a0 (a0 +ℚ a1) (a0 +ℚ a1 +ℚ a2) (a0 +ℚ a1 +ℚ a2 +ℚ a3)
+      ≡ a0 +ℚ a1 *ℚ x +ℚ a2 *ℚ y +ℚ a3 *ℚ z
+tetra_affine_c0_q a0 a1 a2 a3 x y z = ring (reify atom) unfold alike in tt
+
+pub tetra_affine_c1_q :
+    (a0 a1 a2 a3 x y z : ℚ)
+    → tetra_blend_q x z y a0 (a0 +ℚ a1) (a0 +ℚ a1 +ℚ a3) (a0 +ℚ a1 +ℚ a2 +ℚ a3)
+      ≡ a0 +ℚ a1 *ℚ x +ℚ a2 *ℚ y +ℚ a3 *ℚ z
+tetra_affine_c1_q a0 a1 a2 a3 x y z = ring (reify atom) unfold alike in tt
+
+pub tetra_affine_c2_q :
+    (a0 a1 a2 a3 x y z : ℚ)
+    → tetra_blend_q z x y a0 (a0 +ℚ a3) (a0 +ℚ a1 +ℚ a3) (a0 +ℚ a1 +ℚ a2 +ℚ a3)
+      ≡ a0 +ℚ a1 *ℚ x +ℚ a2 *ℚ y +ℚ a3 *ℚ z
+tetra_affine_c2_q a0 a1 a2 a3 x y z = ring (reify atom) unfold alike in tt
+
+pub tetra_affine_c3_q :
+    (a0 a1 a2 a3 x y z : ℚ)
+    → tetra_blend_q y x z a0 (a0 +ℚ a2) (a0 +ℚ a1 +ℚ a2) (a0 +ℚ a1 +ℚ a2 +ℚ a3)
+      ≡ a0 +ℚ a1 *ℚ x +ℚ a2 *ℚ y +ℚ a3 *ℚ z
+tetra_affine_c3_q a0 a1 a2 a3 x y z = ring (reify atom) unfold alike in tt
+
+pub tetra_affine_c4_q :
+    (a0 a1 a2 a3 x y z : ℚ)
+    → tetra_blend_q y z x a0 (a0 +ℚ a2) (a0 +ℚ a2 +ℚ a3) (a0 +ℚ a1 +ℚ a2 +ℚ a3)
+      ≡ a0 +ℚ a1 *ℚ x +ℚ a2 *ℚ y +ℚ a3 *ℚ z
+tetra_affine_c4_q a0 a1 a2 a3 x y z = ring (reify atom) unfold alike in tt
+
+pub tetra_affine_c5_q :
+    (a0 a1 a2 a3 x y z : ℚ)
+    → tetra_blend_q z y x a0 (a0 +ℚ a3) (a0 +ℚ a2 +ℚ a3) (a0 +ℚ a1 +ℚ a2 +ℚ a3)
+      ≡ a0 +ℚ a1 *ℚ x +ℚ a2 *ℚ y +ℚ a3 *ℚ z
+tetra_affine_c5_q a0 a1 a2 a3 x y z = ring (reify atom) unfold alike in tt

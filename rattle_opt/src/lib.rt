@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+use colour_base::tetra_lut_batch_base;
+use colour_opt::tetra_lut_batch_opt;
+
+ghost { from native.List use get_or };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn colour_tetra_lut_batch_base(
+    n0: usize,
+    n1: usize,
+    n2: usize,
+    table: &[f64],
+    fx: &[usize],
+    fy: &[usize],
+    fz: &[usize],
+    cx: &[usize],
+    cy: &[usize],
+    cz: &[usize],
+    rx: &[f64],
+    ry: &[f64],
+    rz: &[f64],
+    out_r: &mut [f64],
+    out_g: &mut [f64],
+    out_b: &mut [f64],
+)
+    requires dims { specs.ValidLutDims n0 n1 n2 (length table.now) }
+    requires lens {
+        (length fy.now ≡ length fx.now)
+        × (length fz.now ≡ length fx.now)
+        × (length cx.now ≡ length fx.now)
+        × (length cy.now ≡ length fx.now)
+        × (length cz.now ≡ length fx.now)
+        × (length rx.now ≡ length fx.now)
+        × (length ry.now ≡ length fx.now)
+        × (length rz.now ≡ length fx.now)
+        × (length out_r.old ≡ length fx.now)
+        × (length out_g.old ≡ length fx.now)
+        × (length out_b.old ≡ length fx.now)
+    }
+    requires cells {
+        (k : ℕ) → k < length fx.now →
+            specs.ValidCellAt n0 n1 n2 fx.now fy.now fz.now cx.now cy.now cz.now k
+    }
+    ensures len {
+        (length out_r.new ≡ length fx.now)
+        × (length out_g.new ≡ length fx.now)
+        × (length out_b.new ≡ length fx.now)
+    }
+    ensures elems {
+        (k : ℕ) → k < length fx.now →
+            (specs.clane_f64 out_r.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 0)
+            × (specs.clane_f64 out_g.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 1)
+            × (specs.clane_f64 out_b.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 2)
+    }
+{
+    tetra_lut_batch_base(n0, n1, n2, table, fx, fy, fz, cx, cy, cz, rx, ry, rz, out_r, out_g, out_b);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn colour_tetra_lut_batch_opt(
+    n0: usize,
+    n1: usize,
+    n2: usize,
+    table: &[f64],
+    fx: &[usize],
+    fy: &[usize],
+    fz: &[usize],
+    cx: &[usize],
+    cy: &[usize],
+    cz: &[usize],
+    rx: &[f64],
+    ry: &[f64],
+    rz: &[f64],
+    out_r: &mut [f64],
+    out_g: &mut [f64],
+    out_b: &mut [f64],
+)
+    requires dims { specs.ValidLutDims n0 n1 n2 (length table.now) }
+    requires lens {
+        (length fy.now ≡ length fx.now)
+        × (length fz.now ≡ length fx.now)
+        × (length cx.now ≡ length fx.now)
+        × (length cy.now ≡ length fx.now)
+        × (length cz.now ≡ length fx.now)
+        × (length rx.now ≡ length fx.now)
+        × (length ry.now ≡ length fx.now)
+        × (length rz.now ≡ length fx.now)
+        × (length out_r.old ≡ length fx.now)
+        × (length out_g.old ≡ length fx.now)
+        × (length out_b.old ≡ length fx.now)
+    }
+    requires cells {
+        (k : ℕ) → k < length fx.now →
+            specs.ValidCellAt n0 n1 n2 fx.now fy.now fz.now cx.now cy.now cz.now k
+    }
+    requires finite {
+        (k : ℕ) → k < length fx.now →
+            specs.FiniteSampleAt rx.now ry.now rz.now k
+    }
+    ensures len {
+        (length out_r.new ≡ length fx.now)
+        × (length out_g.new ≡ length fx.now)
+        × (length out_b.new ≡ length fx.now)
+    }
+    ensures elems {
+        (k : ℕ) → k < length fx.now →
+            (specs.clane_f64 out_r.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 0)
+            × (specs.clane_f64 out_g.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 1)
+            × (specs.clane_f64 out_b.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 2)
+    }
+{
+    tetra_lut_batch_opt(n0, n1, n2, table, fx, fy, fz, cx, cy, cz, rx, ry, rz, out_r, out_g, out_b);
+}

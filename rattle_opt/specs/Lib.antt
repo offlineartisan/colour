@@ -1,0 +1,3 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+pub from Rattle.colour_base.specs use
+    FiniteSampleAt, ValidCellAt, ValidLutDims, clane_f64, lane_f64, tetra_lut_sample_spec

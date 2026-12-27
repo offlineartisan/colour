@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.colour_base.crate.given use tetra_lut_batch_base-given
+from Rattle.colour_base.specs use clane_f64, lane_f64, tetra_lut_sample_spec
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub tetra_lut_batch_base {𝓁} : tetra_lut_batch_base-given {𝓁, _}
+tetra_lut_batch_base = record {
+  tetra_base = λ now.
+      (now.i ≤ length now.fx.now)
+      × (length now.out_r.old ≡ length now.fx.now)
+      × (length now.out_g.old ≡ length now.fx.now)
+      × (length now.out_b.old ≡ length now.fx.now)
+      × ((k : ℕ) → k < now.i →
+          (clane_f64 now.out_r.old k
+              ≡ tetra_lut_sample_spec now.n1 now.n2 now.table.now
+                  (get_or now.fx.now k 0) (get_or now.fy.now k 0) (get_or now.fz.now k 0)
+                  (get_or now.cx.now k 0) (get_or now.cy.now k 0) (get_or now.cz.now k 0)
+                  (lane_f64 now.rx.now k) (lane_f64 now.ry.now k) (lane_f64 now.rz.now k) 0)
+          × (clane_f64 now.out_g.old k
+              ≡ tetra_lut_sample_spec now.n1 now.n2 now.table.now
+                  (get_or now.fx.now k 0) (get_or now.fy.now k 0) (get_or now.fz.now k 0)
+                  (get_or now.cx.now k 0) (get_or now.cy.now k 0) (get_or now.cz.now k 0)
+                  (lane_f64 now.rx.now k) (lane_f64 now.ry.now k) (lane_f64 now.rz.now k) 1)
+          × (clane_f64 now.out_b.old k
+              ≡ tetra_lut_sample_spec now.n1 now.n2 now.table.now
+                  (get_or now.fx.now k 0) (get_or now.fy.now k 0) (get_or now.fz.now k 0)
+                  (get_or now.cx.now k 0) (get_or now.cy.now k 0) (get_or now.cz.now k 0)
+                  (lane_f64 now.rx.now k) (lane_f64 now.ry.now k) (lane_f64 now.rz.now k) 2));
+  tetra_base-measure = λ now. length now.fx - now.i;
+}

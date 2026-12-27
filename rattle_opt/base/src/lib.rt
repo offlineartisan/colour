@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) scalar base kernel
+//! modeling unmodified `colour-science/colour` `table_interpolation_tetrahedral`:
+//! - Regime A: exact 3D LUT row-major linearization bounds (`n0 * n1 * n2 * 3`)
+//! - Regime B: bit-exact IEEE-754 binary64 8-corner 6-branch tetrahedral interpolation.
+
+use dsp_core::{add64, mul64, sub64};
+
+ghost { from native.List use get_or };
+
+/// Row-major 3D LUT cell index `(ix * n1 + iy) * n2 + iz`, proved strictly below `n0 * n1 * n2`.
+#[inline(always)]
+pub fn lut3d_cell_idx(
+    n0: usize,
+    n1: usize,
+    n2: usize,
+    ix: usize,
+    iy: usize,
+    iz: usize,
+) -> usize
+    requires {
+        (0 < n0) × (0 < n1) × (0 < n2)
+        × (n0 * n1 * n2 * 3 < 2 ^ 60)
+        × (ix < n0) × (iy < n1) × (iz < n2)
+    }
+    ensures val { result ≡ specs.lut3d_cell_idx n1 n2 ix iy iz }
+    ensures bound { result < n0 * n1 * n2 }
+{
+    (ix * n1 + iy) * n2 + iz
+}
+
+/// Exact upstream IEEE-754 binary64 barycentric tetrahedral blend.
+#[inline(always)]
+pub fn tetra_blend_f64_scalar(
+    t_max: f64,
+    t_mid: f64,
+    t_min: f64,
+    v0: f64,
+    va: f64,
+    vb: f64,
+    v1: f64,
+) -> f64
+    ensures {
+        specs.canonicalize result ≡ specs.tetra_blend64 t_max t_mid t_min v0 va vb v1
+    }
+{
+    let w0 = sub64(1.0f64, t_max);
+    let wa = sub64(t_max, t_mid);
+    let wb = sub64(t_mid, t_min);
+    let s0 = mul64(w0, v0);
+    let s1 = add64(s0, mul64(wa, va));
+    let s2 = add64(s1, mul64(wb, vb));
+    add64(s2, mul64(t_min, v1))
+}
+
+/// Exact 8-corner, 6-branch upstream tetrahedral channel evaluation.
+#[inline(always)]
+pub fn tetra_channel_base(
+    x: f64,
+    y: f64,
+    z: f64,
+    v000: f64,
+    v001: f64,
+    v010: f64,
+    v011: f64,
+    v100: f64,
+    v101: f64,
+    v110: f64,
+    v111: f64,
+) -> f64
+    ensures {
+        specs.canonicalize result
+            ≡ specs.tetra_spec64 x y z v000 v001 v010 v011 v100 v101 v110 v111
+    }
+{
+    if x > y && y > z {
+        tetra_blend_f64_scalar(x, y, z, v000, v100, v110, v111)
+    } else if x > z && z >= y {
+        tetra_blend_f64_scalar(x, z, y, v000, v100, v101, v111)
+    } else if z >= x && x > y {
+        tetra_blend_f64_scalar(z, x, y, v000, v001, v101, v111)
+    } else if y >= x && x > z {
+        tetra_blend_f64_scalar(y, x, z, v000, v010, v110, v111)
+    } else if y >= z && z >= x {
+        tetra_blend_f64_scalar(y, z, x, v000, v010, v011, v111)
+    } else if z > y && y >= x {
+        tetra_blend_f64_scalar(z, y, x, v000, v001, v011, v111)
+    } else {
+        0.0f64
+    }
+}
+
+/// Batch 3D LUT tetrahedral interpolation (unmodified 8-corner, 6-branch baseline model).
+pub fn tetra_lut_batch_base(
+    n0: usize,
+    n1: usize,
+    n2: usize,
+    table: &[f64],
+    fx: &[usize],
+    fy: &[usize],
+    fz: &[usize],
+    cx: &[usize],
+    cy: &[usize],
+    cz: &[usize],
+    rx: &[f64],
+    ry: &[f64],
+    rz: &[f64],
+    out_r: &mut [f64],
+    out_g: &mut [f64],
+    out_b: &mut [f64],
+)
+    requires dims { specs.ValidLutDims n0 n1 n2 (length table.now) }
+    requires lens {
+        (length fy.now ≡ length fx.now)
+        × (length fz.now ≡ length fx.now)
+        × (length cx.now ≡ length fx.now)
+        × (length cy.now ≡ length fx.now)
+        × (length cz.now ≡ length fx.now)
+        × (length rx.now ≡ length fx.now)
+        × (length ry.now ≡ length fx.now)
+        × (length rz.now ≡ length fx.now)
+        × (length out_r.old ≡ length fx.now)
+        × (length out_g.old ≡ length fx.now)
+        × (length out_b.old ≡ length fx.now)
+    }
+    requires cells {
+        (k : ℕ) → k < length fx.now →
+            specs.ValidCellAt n0 n1 n2 fx.now fy.now fz.now cx.now cy.now cz.now k
+    }
+    ensures len {
+        (length out_r.new ≡ length fx.now)
+        × (length out_g.new ≡ length fx.now)
+        × (length out_b.new ≡ length fx.now)
+    }
+    ensures elems {
+        (k : ℕ) → k < length fx.now →
+            (specs.clane_f64 out_r.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 0)
+            × (specs.clane_f64 out_g.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 1)
+            × (specs.clane_f64 out_b.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 2)
+    }
+{
+    let n = fx.len();
+    let mut i: usize = 0;
+    'tetra_base: while i < n {
+        let fxi = fx[i];
+        let fyi = fy[i];
+        let fzi = fz[i];
+        let cxi = cx[i];
+        let cyi = cy[i];
+        let czi = cz[i];
+        let x = rx[i];
+        let y = ry[i];
+        let z = rz[i];
+
+        let b000 = lut3d_cell_idx(n0, n1, n2, fxi, fyi, fzi) * 3;
+        let b001 = lut3d_cell_idx(n0, n1, n2, fxi, fyi, czi) * 3;
+        let b010 = lut3d_cell_idx(n0, n1, n2, fxi, cyi, fzi) * 3;
+        let b011 = lut3d_cell_idx(n0, n1, n2, fxi, cyi, czi) * 3;
+        let b100 = lut3d_cell_idx(n0, n1, n2, cxi, fyi, fzi) * 3;
+        let b101 = lut3d_cell_idx(n0, n1, n2, cxi, fyi, czi) * 3;
+        let b110 = lut3d_cell_idx(n0, n1, n2, cxi, cyi, fzi) * 3;
+        let b111 = lut3d_cell_idx(n0, n1, n2, cxi, cyi, czi) * 3;
+
+        out_r[i] = tetra_channel_base(
+            x, y, z,
+            table[b000], table[b001], table[b010], table[b011],
+            table[b100], table[b101], table[b110], table[b111],
+        );
+        out_g[i] = tetra_channel_base(
+            x, y, z,
+            table[b000 + 1], table[b001 + 1], table[b010 + 1], table[b011 + 1],
+            table[b100 + 1], table[b101 + 1], table[b110 + 1], table[b111 + 1],
+        );
+        out_b[i] = tetra_channel_base(
+            x, y, z,
+            table[b000 + 2], table[b001 + 2], table[b010 + 2], table[b011 + 2],
+            table[b100 + 2], table[b101 + 2], table[b110 + 2], table[b111 + 2],
+        );
+        i += 1;
+    }
+}
+
+#[test]
+fn test_tetra_base_identity_and_regions()
+    panics_only_if { ⊤ }
+{
+    // 2x2x2 identity LUT: table[i, j, k] = (i, j, k)
+    let table: [f64; 24] = [
+        0.0, 0.0, 0.0,
+        0.0, 0.0, 1.0,
+        0.0, 1.0, 0.0,
+        0.0, 1.0, 1.0,
+        1.0, 0.0, 0.0,
+        1.0, 0.0, 1.0,
+        1.0, 1.0, 0.0,
+        1.0, 1.0, 1.0,
+    ];
+    let fx: [usize; 8] = [0; 8];
+    let fy: [usize; 8] = [0; 8];
+    let fz: [usize; 8] = [0; 8];
+    let cx: [usize; 8] = [1; 8];
+    let cy: [usize; 8] = [1; 8];
+    let cz: [usize; 8] = [1; 8];
+    let rx: [f64; 8] = [0.75, 0.75, 0.50, 0.50, 0.25, 0.25, 0.50, 0.50];
+    let ry: [f64; 8] = [0.50, 0.25, 0.25, 0.75, 0.75, 0.50, 0.50, 0.50];
+    let rz: [f64; 8] = [0.25, 0.50, 0.75, 0.25, 0.50, 0.75, 0.50, 0.25];
+    let mut out_r: [f64; 8] = [0.0; 8];
+    let mut out_g: [f64; 8] = [0.0; 8];
+    let mut out_b: [f64; 8] = [0.0; 8];
+
+    tetra_lut_batch_base(
+        2, 2, 2, &table,
+        &fx, &fy, &fz, &cx, &cy, &cz,
+        &rx, &ry, &rz,
+        &mut out_r, &mut out_g, &mut out_b,
+    );
+    assert_eq!(out_r[0], 0.75);
+    assert_eq!(out_g[0], 0.50);
+    assert_eq!(out_b[0], 0.25);
+    assert_eq!(out_r[1], 0.75);
+    assert_eq!(out_g[1], 0.25);
+    assert_eq!(out_b[1], 0.50);
+    assert_eq!(out_r[2], 0.50);
+    assert_eq!(out_g[2], 0.25);
+    assert_eq!(out_b[2], 0.75);
+    assert_eq!(out_r[3], 0.50);
+    assert_eq!(out_g[3], 0.75);
+    assert_eq!(out_b[3], 0.25);
+    assert_eq!(out_r[4], 0.25);
+    assert_eq!(out_g[4], 0.75);
+    assert_eq!(out_b[4], 0.50);
+    assert_eq!(out_r[5], 0.25);
+    assert_eq!(out_g[5], 0.50);
+    assert_eq!(out_b[5], 0.75);
+    assert_eq!(out_r[6], 0.50);
+    assert_eq!(out_g[6], 0.50);
+    assert_eq!(out_b[6], 0.50);
+    assert_eq!(out_r[7], 0.50);
+    assert_eq!(out_g[7], 0.50);
+    assert_eq!(out_b[7], 0.25);
+}

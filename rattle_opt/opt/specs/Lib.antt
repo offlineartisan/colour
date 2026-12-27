@@ -1,0 +1,73 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+-- Specifications for the optimized 4-corner branchless + AVX2 f64x4 tetrahedral kernel.
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌
+pub from Rattle.colour_base.specs use
+    FiniteSampleAt, Float, IsFinite, ValidCellAt, ValidLutDims, binary64, canonicalize, clane_f64,
+    lane_f64, lut3d_cell_idx, lut3d_elem_idx, one64, tetra_blend64, tetra_blend_q,
+    tetra_lut_sample_spec, tetra_spec64, zero64
+from RattleIeee.Compare use lt
+from std.Bool use Bool, cond, not, ◌&&◌
+from std.List use List
+
+-- Branchless 4-corner selector predicates (matching the native Array API optimization).
+abbrev pub tetra_max_x : Float → Float → Float → Bool
+tetra_max_x x y z = lt y x && lt z x
+
+abbrev pub tetra_max_y : Float → Float → Float → Bool
+tetra_max_y x y z = not (lt y x) && not (lt y z)
+
+abbrev pub tetra_min_x : Float → Float → Float → Bool
+tetra_min_x x y z = not (lt y x) && not (lt z x)
+
+abbrev pub tetra_min_y : Float → Float → Float → Bool
+tetra_min_y x y z = lt y x && not (lt z y)
+
+abbrev pub tetra_mid_x : Float → Float → Float → Bool
+tetra_mid_x x y z = not (tetra_max_x x y z) && not (tetra_min_x x y z)
+
+abbrev pub tetra_mid_y : Float → Float → Float → Bool
+tetra_mid_y x y z = cond (lt y x) (lt z y) (lt y z)
+
+abbrev pub tetra_tmax : Float → Float → Float → Float
+tetra_tmax x y z = cond (tetra_max_x x y z) x (cond (tetra_max_y x y z) y z)
+
+abbrev pub tetra_tmid : Float → Float → Float → Float
+tetra_tmid x y z = cond (tetra_mid_x x y z) x (cond (tetra_mid_y x y z) y z)
+
+abbrev pub tetra_tmin : Float → Float → Float → Float
+tetra_tmin x y z = cond (tetra_min_x x y z) x (cond (tetra_min_y x y z) y z)
+
+abbrev pub tetra_idx_a : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float → Float → Float → ℕ
+tetra_idx_a n1 n2 fx fy fz cx cy cz x y z =
+    let idx000 = lut3d_cell_idx n1 n2 fx fy fz in
+    let dx_s = (cx - fx) * (n1 * n2) in
+    let dy_s = (cy - fy) * n2 in
+    let dz_s = cz - fz in
+    idx000 + cond (tetra_max_x x y z) dx_s (cond (tetra_max_y x y z) dy_s dz_s)
+
+abbrev pub tetra_idx_b : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Float → Float → Float → ℕ
+tetra_idx_b n1 n2 fx fy fz cx cy cz x y z =
+    let idx000 = lut3d_cell_idx n1 n2 fx fy fz in
+    let dx_s = (cx - fx) * (n1 * n2) in
+    let dy_s = (cy - fy) * n2 in
+    let dz_s = cz - fz in
+    let idx111 = idx000 + dx_s + dy_s + dz_s in
+    idx111 - cond (tetra_min_x x y z) dx_s (cond (tetra_min_y x y z) dy_s dz_s)
+
+-- 4-corner flat-offset tetrahedral channel specification.
+abbrev pub tetra_opt_sample_spec :
+    ℕ → ℕ → List Float →
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ →
+    Float → Float → Float → ℕ → Float
+tetra_opt_sample_spec n1 n2 table fx fy fz cx cy cz x y z c =
+    let idx000 = lut3d_cell_idx n1 n2 fx fy fz in
+    let idxa = tetra_idx_a n1 n2 fx fy fz cx cy cz x y z in
+    let idxb = tetra_idx_b n1 n2 fx fy fz cx cy cz x y z in
+    let idx111 = lut3d_cell_idx n1 n2 cx cy cz in
+    tetra_blend64
+        (tetra_tmax x y z) (tetra_tmid x y z) (tetra_tmin x y z)
+        (lane_f64 table (idx000 * 3 + c))
+        (lane_f64 table (idxa * 3 + c))
+        (lane_f64 table (idxb * 3 + c))
+        (lane_f64 table (idx111 * 3 + c))

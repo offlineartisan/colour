@@ -1,0 +1,140 @@
+-- SPDX-License-Identifier: BSD-3-Clause
+from RattleGenerated.Prelude use Some, ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.colour_base.crate.needs use tetra_lut_batch_base-tetra_base-preserved-goal
+from Rattle.colour_base.specs use
+    clane_f64, lane_f64, lut3d_cell_idx, lut3d_elem_idx, tetra_lut_sample_spec, tetra_spec64
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.dsp_core.specs.Lemmas.Canon use canon
+from Rattle.dsp_core.specs.Lemmas.GridIndex use idx2d_lt
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use get_elem_to_get_or
+from Rattle.dsp_core.specs.Lemmas.SimdLanes64 use elem_lane_f64, elem_lane_f64_rec
+from RattleIeee.Float use Float, canonicalize
+from native.List use elements, get_elem?, get_or, length, length-set, set
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, sym, ◌∙◌, ◌≡◌
+
+pub lut3d_cell_lt :
+    (n0 n1 n2 ix iy iz : ℕ)
+    → ix < n0 → iy < n1 → iz < n2
+    → (ix * n1 + iy) * n2 + iz < n0 * n1 * n2
+lut3d_cell_lt n0 n1 n2 ix iy iz hx hy hz =
+    let hxy : ix * n1 + iy < n0 * n1 = idx2d_lt iy ix n1 n0 hy hx in
+    idx2d_lt iz (ix * n1 + iy) n2 (n0 * n1) hz hxy
+
+pub ruleset default_tactic = (with_elements, auto, canon, elements, length-set, elem_lane_f64, lut3d_cell_lt)
+
+at_set_clane_eq :
+    (xs : List Float) (i k : ℕ) (v : Float)
+    → i < length xs → k ≡ i
+    → clane_f64 (set xs i v) k ≡ canonicalize v
+at_set_clane_eq xs i k v hlen heq = grind only (elements, hlen, heq)
+
+at_set_clane_ne :
+    (xs : List Float) (i k : ℕ) (v : Float)
+    → k < i
+    → clane_f64 (set xs i v) k ≡ clane_f64 xs k
+at_set_clane_ne xs i k v hlt = grind only (elements, hlt)
+
+tbl_ch0 :
+    (tbl : List Float) (b cell : ℕ) (v : Float)
+    → get_elem? tbl b ≡ Some v
+    → b ≡ cell * 3
+    → v ≡ lane_f64 tbl (cell * 3 + 0)
+tbl_ch0 tbl b cell v h heq =
+    elem_lane_f64_rec tbl b v h ∙ ap (λ j. lane_f64 tbl j) (omega only heq)
+
+tbl_ch :
+    (tbl : List Float) (b cell c : ℕ) (v : Float)
+    → get_elem? tbl (b + c) ≡ Some v
+    → b ≡ cell * 3
+    → v ≡ lane_f64 tbl (cell * 3 + c)
+tbl_ch tbl b cell c v h heq =
+    elem_lane_f64_rec tbl (b + c) v h ∙ ap (λ j. lane_f64 tbl j) (ap (λ u. u + c) heq)
+
+pub tetra_lut_batch_base-tetra_base-preserved {𝓁} : tetra_lut_batch_base-tetra_base-preserved-goal {𝓁}
+tetra_lut_batch_base-tetra_base-preserved known =
+    let i = known.tetra_base.i in
+    let prev = known.tetra_base.invariant.4 in
+    let hlen_r : length known.tetra_base.out_r ≡ length known.args.fx.now = known.tetra_base.invariant.1 in
+    let hlen_g : length known.tetra_base.out_g ≡ length known.args.fx.now = known.tetra_base.invariant.2 in
+    let hlen_b : length known.tetra_base.out_b ≡ length known.args.fx.now = known.tetra_base.invariant.3 in
+    (omega, omega only (length-set, hlen_r), omega only (length-set, hlen_g), omega only (length-set, hlen_b),
+     λ k hlt.
+        let c : (k < i) ⊎ (k ≡ i) = omega in
+        elim c [
+          | inl lt_i ↦
+              let p = prev k lt_i in
+              (at_set_clane_ne known.tetra_base.out_r i k known.tetra_channel_base-out_r.result lt_i ∙ p.0,
+               at_set_clane_ne known.tetra_base.out_g i k known.tetra_channel_base-out_g.result lt_i ∙ p.1,
+               at_set_clane_ne known.tetra_base.out_b i k known.tetra_channel_base-out_b.result lt_i ∙ p.2)
+          | inr eq_i ↦
+              let hfx = get_elem_to_get_or known.args.fx.now i _ known.element-fx.is ∙ ap (λ j. get_or known.args.fx.now j 0) (sym eq_i) in
+              let hfy = get_elem_to_get_or known.args.fy.now i _ known.element-fy.is ∙ ap (λ j. get_or known.args.fy.now j 0) (sym eq_i) in
+              let hfz = get_elem_to_get_or known.args.fz.now i _ known.element-fz.is ∙ ap (λ j. get_or known.args.fz.now j 0) (sym eq_i) in
+              let hcx = get_elem_to_get_or known.args.cx.now i _ known.element-cx.is ∙ ap (λ j. get_or known.args.cx.now j 0) (sym eq_i) in
+              let hcy = get_elem_to_get_or known.args.cy.now i _ known.element-cy.is ∙ ap (λ j. get_or known.args.cy.now j 0) (sym eq_i) in
+              let hcz = get_elem_to_get_or known.args.cz.now i _ known.element-cz.is ∙ ap (λ j. get_or known.args.cz.now j 0) (sym eq_i) in
+              let hrx = elem_lane_f64 known.args.rx.now i k _ eq_i known.element-rx.is in
+              let hry = elem_lane_f64 known.args.ry.now i k _ eq_i known.element-ry.is in
+              let hrz = elem_lane_f64 known.args.rz.now i k _ eq_i known.element-rz.is in
+              let n1 = known.args.n1 in
+              let n2 = known.args.n2 in
+              let tbl = known.args.table.now in
+              let hb000 : known.b000.result ≡ lut3d_cell_idx n1 n2 (get_or known.args.fx.now k 0) (get_or known.args.fy.now k 0) (get_or known.args.fz.now k 0) * 3 =
+                  grind_qf only (known.b000.is, known.lut3d_cell_idx.ensures.val, hfx, hfy, hfz) in
+              let hb001 : known.b001.result ≡ lut3d_cell_idx n1 n2 (get_or known.args.fx.now k 0) (get_or known.args.fy.now k 0) (get_or known.args.cz.now k 0) * 3 =
+                  grind_qf only (known.b001.is, known.lut3d_cell_idx-2.ensures.val, hfx, hfy, hcz) in
+              let hb010 : known.b010.result ≡ lut3d_cell_idx n1 n2 (get_or known.args.fx.now k 0) (get_or known.args.cy.now k 0) (get_or known.args.fz.now k 0) * 3 =
+                  grind_qf only (known.b010.is, known.lut3d_cell_idx-3.ensures.val, hfx, hcy, hfz) in
+              let hb011 : known.b011.result ≡ lut3d_cell_idx n1 n2 (get_or known.args.fx.now k 0) (get_or known.args.cy.now k 0) (get_or known.args.cz.now k 0) * 3 =
+                  grind_qf only (known.b011.is, known.lut3d_cell_idx-4.ensures.val, hfx, hcy, hcz) in
+              let hb100 : known.b100.result ≡ lut3d_cell_idx n1 n2 (get_or known.args.cx.now k 0) (get_or known.args.fy.now k 0) (get_or known.args.fz.now k 0) * 3 =
+                  grind_qf only (known.b100.is, known.lut3d_cell_idx-5.ensures.val, hcx, hfy, hfz) in
+              let hb101 : known.b101.result ≡ lut3d_cell_idx n1 n2 (get_or known.args.cx.now k 0) (get_or known.args.fy.now k 0) (get_or known.args.cz.now k 0) * 3 =
+                  grind_qf only (known.b101.is, known.lut3d_cell_idx-6.ensures.val, hcx, hfy, hcz) in
+              let hb110 : known.b110.result ≡ lut3d_cell_idx n1 n2 (get_or known.args.cx.now k 0) (get_or known.args.cy.now k 0) (get_or known.args.fz.now k 0) * 3 =
+                  grind_qf only (known.b110.is, known.lut3d_cell_idx-7.ensures.val, hcx, hcy, hfz) in
+              let hb111 : known.b111.result ≡ lut3d_cell_idx n1 n2 (get_or known.args.cx.now k 0) (get_or known.args.cy.now k 0) (get_or known.args.cz.now k 0) * 3 =
+                  grind_qf only (known.b111.is, known.lut3d_cell_idx-8.ensures.val, hcx, hcy, hcz) in
+              let hr =
+                  at_set_clane_eq known.tetra_base.out_r i k known.tetra_channel_base-out_r.result omega eq_i
+                  ∙ known.tetra_channel_base-out_r.ensures.value
+                  ∙ (λ j. tetra_spec64 (hrx j) (hry j) (hrz j)
+                      (tbl_ch0 tbl _ _ _ known.element-table.is hb000 j)
+                      (tbl_ch0 tbl _ _ _ known.element-table-2.is hb001 j)
+                      (tbl_ch0 tbl _ _ _ known.element-table-3.is hb010 j)
+                      (tbl_ch0 tbl _ _ _ known.element-table-4.is hb011 j)
+                      (tbl_ch0 tbl _ _ _ known.element-table-5.is hb100 j)
+                      (tbl_ch0 tbl _ _ _ known.element-table-6.is hb101 j)
+                      (tbl_ch0 tbl _ _ _ known.element-table-7.is hb110 j)
+                      (tbl_ch0 tbl _ _ _ known.element-table-8.is hb111 j)) in
+              let hg =
+                  at_set_clane_eq known.tetra_base.out_g i k known.tetra_channel_base-out_g.result omega eq_i
+                  ∙ known.tetra_channel_base-out_g.ensures.value
+                  ∙ (λ j. tetra_spec64 (hrx j) (hry j) (hrz j)
+                      (tbl_ch tbl _ _ 1 _ known.element-table-9.is hb000 j)
+                      (tbl_ch tbl _ _ 1 _ known.element-table-10.is hb001 j)
+                      (tbl_ch tbl _ _ 1 _ known.element-table-11.is hb010 j)
+                      (tbl_ch tbl _ _ 1 _ known.element-table-12.is hb011 j)
+                      (tbl_ch tbl _ _ 1 _ known.element-table-13.is hb100 j)
+                      (tbl_ch tbl _ _ 1 _ known.element-table-14.is hb101 j)
+                      (tbl_ch tbl _ _ 1 _ known.element-table-15.is hb110 j)
+                      (tbl_ch tbl _ _ 1 _ known.element-table-16.is hb111 j)) in
+              let hb =
+                  at_set_clane_eq known.tetra_base.out_b i k known.tetra_channel_base-out_b.result omega eq_i
+                  ∙ known.tetra_channel_base-out_b.ensures.value
+                  ∙ (λ j. tetra_spec64 (hrx j) (hry j) (hrz j)
+                      (tbl_ch tbl _ _ 2 _ known.element-table-17.is hb000 j)
+                      (tbl_ch tbl _ _ 2 _ known.element-table-18.is hb001 j)
+                      (tbl_ch tbl _ _ 2 _ known.element-table-19.is hb010 j)
+                      (tbl_ch tbl _ _ 2 _ known.element-table-20.is hb011 j)
+                      (tbl_ch tbl _ _ 2 _ known.element-table-21.is hb100 j)
+                      (tbl_ch tbl _ _ 2 _ known.element-table-22.is hb101 j)
+                      (tbl_ch tbl _ _ 2 _ known.element-table-23.is hb110 j)
+                      (tbl_ch tbl _ _ 2 _ known.element-table-24.is hb111 j)) in
+              (hr, hg, hb)
+        ])

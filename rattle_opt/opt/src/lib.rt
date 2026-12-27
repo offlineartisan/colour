@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: BSD-3-Clause
+#![targets("x86_64-linux")]
+#![total]
+
+//! Formally proved (`#![total]`, `proved = True`, 0 axioms, 0 `unsafe`) optimized
+//! tetrahedral 3D LUT interpolation kernels for `colour-science/colour`:
+//! - Branchless 4-corner flat-offset selector (cuts corner gathers 8 -> 4 and
+//!   tetrahedral blend evaluations 6 -> 1), proved 0-ULP identical to the 8-corner
+//!   6-branch `colour_base` specification on all finite coordinates.
+//! - AVX2 `f64x4` vectorized barycentric blend + streaming batch loop (`store_f64x4`).
+
+use colour_base::{lut3d_cell_idx, tetra_blend_f64_scalar};
+use core::simd::prelude::*;
+use dsp_core::store_f64x4;
+
+ghost { from native.List use get_or };
+
+/// Branchless 4-corner flat-offset selector for one sample.
+#[inline(always)]
+pub fn tetra_select_4corners(
+    n0: usize,
+    n1: usize,
+    n2: usize,
+    fx: usize,
+    fy: usize,
+    fz: usize,
+    cx: usize,
+    cy: usize,
+    cz: usize,
+    x: f64,
+    y: f64,
+    z: f64,
+) -> (f64, f64, f64, usize, usize, usize, usize)
+    requires {
+        (0 < n0) × (0 < n1) × (0 < n2)
+        × (n0 * n1 * n2 * 3 < 2 ^ 60)
+        × (fx ≤ cx) × (cx < n0)
+        × (fy ≤ cy) × (cy < n1)
+        × (fz ≤ cz) × (cz < n2)
+    }
+    ensures tmax { result.0 ≡ specs.tetra_tmax x y z }
+    ensures tmid { result.1 ≡ specs.tetra_tmid x y z }
+    ensures tmin { result.2 ≡ specs.tetra_tmin x y z }
+    ensures i000 { result.3 ≡ specs.lut3d_cell_idx n1 n2 fx fy fz }
+    ensures i000_lt { result.3 < n0 * n1 * n2 }
+    ensures ia { result.4 ≡ specs.tetra_idx_a n1 n2 fx fy fz cx cy cz x y z }
+    ensures ia_lt { result.4 < n0 * n1 * n2 }
+    ensures ib { result.5 ≡ specs.tetra_idx_b n1 n2 fx fy fz cx cy cz x y z }
+    ensures ib_lt { result.5 < n0 * n1 * n2 }
+    ensures i111 { result.6 ≡ specs.lut3d_cell_idx n1 n2 cx cy cz }
+    ensures i111_lt { result.6 < n0 * n1 * n2 }
+{
+    let idx000 = lut3d_cell_idx(n0, n1, n2, fx, fy, fz);
+    let s1 = n2;
+    let s0 = n1 * n2;
+    let dx_s = (cx - fx) * s0;
+    let dy_s = (cy - fy) * s1;
+    let dz_s = cz - fz;
+    let idx111 = idx000 + dx_s + dy_s + dz_s;
+
+    let xy = x > y;
+    let xz = x > z;
+    let yz = y > z;
+    let zy = z > y;
+
+    let max_x = xy && xz;
+    let max_y = !xy && !zy;
+    let min_x = !xy && !xz;
+    let min_y = xy && !yz;
+    let mid_x = !max_x && !min_x;
+    let mid_y = if xy { yz } else { zy };
+
+    let t_max = if max_x { x } else if max_y { y } else { z };
+    let t_mid = if mid_x { x } else if mid_y { y } else { z };
+    let t_min = if min_x { x } else if min_y { y } else { z };
+
+    let da = if max_x { dx_s } else if max_y { dy_s } else { dz_s };
+    let db = if min_x { dx_s } else if min_y { dy_s } else { dz_s };
+    let idx_a = idx000 + da;
+    let idx_b = idx111 - db;
+
+    (t_max, t_mid, t_min, idx000, idx_a, idx_b, idx111)
+}
+
+/// AVX2 `f64x4` 4-lane barycentric tetrahedral blend, proved 0-ULP lane-exact.
+#[inline(never)]
+pub fn tetra_blend_f64x4(
+    t_max: f64x4,
+    t_mid: f64x4,
+    t_min: f64x4,
+    v0: f64x4,
+    va: f64x4,
+    vb: f64x4,
+    v1: f64x4,
+) -> f64x4
+    ensures {
+        (l : ℕ) → l < 4 →
+            specs.clane_f64 result l
+                ≡ specs.tetra_blend64
+                    (specs.lane_f64 t_max l) (specs.lane_f64 t_mid l) (specs.lane_f64 t_min l)
+                    (specs.lane_f64 v0 l) (specs.lane_f64 va l) (specs.lane_f64 vb l) (specs.lane_f64 v1 l)
+    }
+{
+    let one = f64x4::splat(1.0f64);
+    let w0 = one - t_max;
+    let wa = t_max - t_mid;
+    let wb = t_mid - t_min;
+    let s0 = w0 * v0;
+    let s1 = s0 + wa * va;
+    let s2 = s1 + wb * vb;
+    s2 + t_min * v1
+}
+
+/// Optimized 4-corner flat-offset + AVX2 `f64x4` batch tetrahedral 3D LUT interpolation,
+/// proved 0-ULP bit-exact against `colour_base`'s 8-corner 6-branch specification on all finite inputs.
+#[inline(never)]
+pub fn tetra_lut_batch_opt(
+    n0: usize,
+    n1: usize,
+    n2: usize,
+    table: &[f64],
+    fx: &[usize],
+    fy: &[usize],
+    fz: &[usize],
+    cx: &[usize],
+    cy: &[usize],
+    cz: &[usize],
+    rx: &[f64],
+    ry: &[f64],
+    rz: &[f64],
+    out_r: &mut [f64],
+    out_g: &mut [f64],
+    out_b: &mut [f64],
+)
+    requires dims { specs.ValidLutDims n0 n1 n2 (length table.now) }
+    requires lens {
+        (length fy.now ≡ length fx.now)
+        × (length fz.now ≡ length fx.now)
+        × (length cx.now ≡ length fx.now)
+        × (length cy.now ≡ length fx.now)
+        × (length cz.now ≡ length fx.now)
+        × (length rx.now ≡ length fx.now)
+        × (length ry.now ≡ length fx.now)
+        × (length rz.now ≡ length fx.now)
+        × (length out_r.old ≡ length fx.now)
+        × (length out_g.old ≡ length fx.now)
+        × (length out_b.old ≡ length fx.now)
+    }
+    requires cells {
+        (k : ℕ) → k < length fx.now →
+            specs.ValidCellAt n0 n1 n2 fx.now fy.now fz.now cx.now cy.now cz.now k
+    }
+    requires finite {
+        (k : ℕ) → k < length fx.now →
+            specs.FiniteSampleAt rx.now ry.now rz.now k
+    }
+    ensures len {
+        (length out_r.new ≡ length fx.now)
+        × (length out_g.new ≡ length fx.now)
+        × (length out_b.new ≡ length fx.now)
+    }
+    ensures elems {
+        (k : ℕ) → k < length fx.now →
+            (specs.clane_f64 out_r.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 0)
+            × (specs.clane_f64 out_g.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 1)
+            × (specs.clane_f64 out_b.new k
+                ≡ specs.tetra_lut_sample_spec n1 n2 table.now
+                    (get_or fx.now k 0) (get_or fy.now k 0) (get_or fz.now k 0)
+                    (get_or cx.now k 0) (get_or cy.now k 0) (get_or cz.now k 0)
+                    (specs.lane_f64 rx.now k) (specs.lane_f64 ry.now k) (specs.lane_f64 rz.now k) 2)
+    }
+{
+    let n = fx.len();
+    let mut i: usize = 0;
+
+    'tetra_opt_main: while i + 4 <= n {
+        let (tmax0, tmid0, tmin0, i0_0, ia_0, ib_0, i1_0) = tetra_select_4corners(
+            n0, n1, n2, fx[i], fy[i], fz[i], cx[i], cy[i], cz[i], rx[i], ry[i], rz[i],
+        );
+        let (tmax1, tmid1, tmin1, i0_1, ia_1, ib_1, i1_1) = tetra_select_4corners(
+            n0, n1, n2, fx[i + 1], fy[i + 1], fz[i + 1], cx[i + 1], cy[i + 1], cz[i + 1],
+            rx[i + 1], ry[i + 1], rz[i + 1],
+        );
+        let (tmax2, tmid2, tmin2, i0_2, ia_2, ib_2, i1_2) = tetra_select_4corners(
+            n0, n1, n2, fx[i + 2], fy[i + 2], fz[i + 2], cx[i + 2], cy[i + 2], cz[i + 2],
+            rx[i + 2], ry[i + 2], rz[i + 2],
+        );
+        let (tmax3, tmid3, tmin3, i0_3, ia_3, ib_3, i1_3) = tetra_select_4corners(
+            n0, n1, n2, fx[i + 3], fy[i + 3], fz[i + 3], cx[i + 3], cy[i + 3], cz[i + 3],
+            rx[i + 3], ry[i + 3], rz[i + 3],
+        );
+
+        let b0_0 = i0_0 * 3;
+        let ba_0 = ia_0 * 3;
+        let bb_0 = ib_0 * 3;
+        let b1_0 = i1_0 * 3;
+
+        let b0_1 = i0_1 * 3;
+        let ba_1 = ia_1 * 3;
+        let bb_1 = ib_1 * 3;
+        let b1_1 = i1_1 * 3;
+
+        let b0_2 = i0_2 * 3;
+        let ba_2 = ia_2 * 3;
+        let bb_2 = ib_2 * 3;
+        let b1_2 = i1_2 * 3;
+
+        let b0_3 = i0_3 * 3;
+        let ba_3 = ia_3 * 3;
+        let bb_3 = ib_3 * 3;
+        let b1_3 = i1_3 * 3;
+
+        let vtmax = f64x4::from_array([tmax0, tmax1, tmax2, tmax3]);
+        let vtmid = f64x4::from_array([tmid0, tmid1, tmid2, tmid3]);
+        let vtmin = f64x4::from_array([tmin0, tmin1, tmin2, tmin3]);
+
+        // Channel 0 (R)
+        let res_r = tetra_blend_f64x4(
+            vtmax, vtmid, vtmin,
+            f64x4::from_array([table[b0_0], table[b0_1], table[b0_2], table[b0_3]]),
+            f64x4::from_array([table[ba_0], table[ba_1], table[ba_2], table[ba_3]]),
+            f64x4::from_array([table[bb_0], table[bb_1], table[bb_2], table[bb_3]]),
+            f64x4::from_array([table[b1_0], table[b1_1], table[b1_2], table[b1_3]]),
+        );
+        store_f64x4(out_r, i, res_r);
+
+        // Channel 1 (G)
+        let res_g = tetra_blend_f64x4(
+            vtmax, vtmid, vtmin,
+            f64x4::from_array([table[b0_0 + 1], table[b0_1 + 1], table[b0_2 + 1], table[b0_3 + 1]]),
+            f64x4::from_array([table[ba_0 + 1], table[ba_1 + 1], table[ba_2 + 1], table[ba_3 + 1]]),
+            f64x4::from_array([table[bb_0 + 1], table[bb_1 + 1], table[bb_2 + 1], table[bb_3 + 1]]),
+            f64x4::from_array([table[b1_0 + 1], table[b1_1 + 1], table[b1_2 + 1], table[b1_3 + 1]]),
+        );
+        store_f64x4(out_g, i, res_g);
+
+        // Channel 2 (B)
+        let res_b = tetra_blend_f64x4(
+            vtmax, vtmid, vtmin,
+            f64x4::from_array([table[b0_0 + 2], table[b0_1 + 2], table[b0_2 + 2], table[b0_3 + 2]]),
+            f64x4::from_array([table[ba_0 + 2], table[ba_1 + 2], table[ba_2 + 2], table[ba_3 + 2]]),
+            f64x4::from_array([table[bb_0 + 2], table[bb_1 + 2], table[bb_2 + 2], table[bb_3 + 2]]),
+            f64x4::from_array([table[b1_0 + 2], table[b1_1 + 2], table[b1_2 + 2], table[b1_3 + 2]]),
+        );
+        store_f64x4(out_b, i, res_b);
+
+        i += 4;
+    }
+
+    'tetra_opt_tail: while i < n {
+        let (t_max, t_mid, t_min, i0, ia, ib, i1) = tetra_select_4corners(
+            n0, n1, n2, fx[i], fy[i], fz[i], cx[i], cy[i], cz[i], rx[i], ry[i], rz[i],
+        );
+        let b0 = i0 * 3;
+        let ba = ia * 3;
+        let bb = ib * 3;
+        let b1 = i1 * 3;
+
+        out_r[i] = tetra_blend_f64_scalar(t_max, t_mid, t_min, table[b0], table[ba], table[bb], table[b1]);
+        out_g[i] = tetra_blend_f64_scalar(t_max, t_mid, t_min, table[b0 + 1], table[ba + 1], table[bb + 1], table[b1 + 1]);
+        out_b[i] = tetra_blend_f64_scalar(t_max, t_mid, t_min, table[b0 + 2], table[ba + 2], table[bb + 2], table[b1 + 2]);
+        i += 1;
+    }
+}
+
+#[test]
+fn test_tetra_opt_matches_base_all_regions_and_ties()
+    panics_only_if { ⊤ }
+{
+    use colour_base::tetra_lut_batch_base;
+    // Non-cubic 2x3x2 LUT with distinct values across all 12 corners
+    let table: [f64; 36] = [
+        0.10, 0.20, 0.30,  0.15, 0.25, 0.35,
+        0.20, 0.40, 0.10,  0.25, 0.45, 0.15,
+        0.30, 0.60, 0.20,  0.35, 0.65, 0.25,
+        0.80, 0.10, 0.50,  0.85, 0.15, 0.55,
+        0.90, 0.30, 0.40,  0.95, 0.35, 0.45,
+        1.00, 0.50, 0.60,  1.05, 0.55, 0.65,
+    ];
+    let fx: [usize; 13] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let fy: [usize; 13] = [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 1];
+    let fz: [usize; 13] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let cx: [usize; 13] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    let cy: [usize; 13] = [1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 1, 2, 2];
+    let cz: [usize; 13] = [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1];
+    // 6 strict regions + 7 tie boundaries (13 samples: tests 3 AVX2 chunks + 1 scalar tail!)
+    let rx: [f64; 13] = [0.75, 0.75, 0.50, 0.50, 0.25, 0.25, 0.50, 0.50, 0.50, 0.75, 0.25, 0.75, 0.25];
+    let ry: [f64; 13] = [0.50, 0.25, 0.25, 0.75, 0.75, 0.50, 0.50, 0.50, 0.50, 0.50, 0.50, 0.25, 0.75];
+    let rz: [f64; 13] = [0.25, 0.50, 0.75, 0.25, 0.50, 0.75, 0.50, 0.25, 0.75, 0.50, 0.50, 0.75, 0.25];
+
+    let mut br: [f64; 13] = [0.0; 13];
+    let mut bg: [f64; 13] = [0.0; 13];
+    let mut bb: [f64; 13] = [0.0; 13];
+    let mut or: [f64; 13] = [0.0; 13];
+    let mut og: [f64; 13] = [0.0; 13];
+    let mut ob: [f64; 13] = [0.0; 13];
+
+    tetra_lut_batch_base(2, 3, 2, &table, &fx, &fy, &fz, &cx, &cy, &cz, &rx, &ry, &rz, &mut br, &mut bg, &mut bb);
+    tetra_lut_batch_opt(2, 3, 2, &table, &fx, &fy, &fz, &cx, &cy, &cz, &rx, &ry, &rz, &mut or, &mut og, &mut ob);
+
+    assert_eq!(or[0], br[0]); assert_eq!(og[0], bg[0]); assert_eq!(ob[0], bb[0]);
+    assert_eq!(or[1], br[1]); assert_eq!(og[1], bg[1]); assert_eq!(ob[1], bb[1]);
+    assert_eq!(or[2], br[2]); assert_eq!(og[2], bg[2]); assert_eq!(ob[2], bb[2]);
+    assert_eq!(or[3], br[3]); assert_eq!(og[3], bg[3]); assert_eq!(ob[3], bb[3]);
+    assert_eq!(or[4], br[4]); assert_eq!(og[4], bg[4]); assert_eq!(ob[4], bb[4]);
+    assert_eq!(or[5], br[5]); assert_eq!(og[5], bg[5]); assert_eq!(ob[5], bb[5]);
+    assert_eq!(or[6], br[6]); assert_eq!(og[6], bg[6]); assert_eq!(ob[6], bb[6]);
+    assert_eq!(or[7], br[7]); assert_eq!(og[7], bg[7]); assert_eq!(ob[7], bb[7]);
+    assert_eq!(or[8], br[8]); assert_eq!(og[8], bg[8]); assert_eq!(ob[8], bb[8]);
+    assert_eq!(or[9], br[9]); assert_eq!(og[9], bg[9]); assert_eq!(ob[9], bb[9]);
+    assert_eq!(or[10], br[10]); assert_eq!(og[10], bg[10]); assert_eq!(ob[10], bb[10]);
+    assert_eq!(or[11], br[11]); assert_eq!(og[11], bg[11]); assert_eq!(ob[11], bb[11]);
+    assert_eq!(or[12], br[12]); assert_eq!(og[12], bg[12]); assert_eq!(ob[12], bb[12]);
+}
